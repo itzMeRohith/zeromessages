@@ -1,0 +1,53 @@
+name: CapRover image
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+
+      - name: Build deployment image
+        run: docker build --tag zeromsg:caprover .
+
+      - name: Check startup, services, and persistence
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker volume create zeromsg-storage
+          app_key="base64:$(openssl rand -base64 32)"
+          start_app() {
+            docker run -d --name zeromsg -p 8080:80 \
+              -e APP_KEY="$app_key" -e APP_URL=https://example.com \
+              -e DB_CONNECTION=sqlite -e RUN_MIGRATIONS=true \
+              -v zeromsg-storage:/var/www/html/storage zeromsg:caprover
+            for attempt in $(seq 1 60); do
+              if curl --fail --silent http://localhost:8080/up; then
+                return 0
+              fi
+              sleep 2
+            done
+            docker logs zeromsg
+            return 1
+          }
+          start_app
+          curl --fail --silent http://localhost:8080/ > /dev/null
+          docker exec zeromsg sh -c 'ps aux | grep "[a]rtisan queue:work"'
+          docker exec zeromsg sh -c 'ps aux | grep "[a]rtisan schedule:work"'
+          docker exec zeromsg test -s public/build/manifest.json
+          docker exec zeromsg test -s storage/app/database.sqlite
+          docker exec zeromsg sh -c 'echo persistent > storage/app/persistence-check'
+          docker rm -f zeromsg
+          start_app
+          docker exec zeromsg grep -q persistent storage/app/persistence-check
+
+      - name: Container logs
+        if: failure()
+        run: docker logs zeromsg || true

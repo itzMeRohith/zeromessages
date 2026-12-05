@@ -80,12 +80,12 @@ class SendCampaignMessage implements ShouldQueue
             Log::error('Failed to send campaign message', [
                 'campaign_id' => $this->campaign->id,
                 'recipient_id' => $this->recipient->id,
-                'error' => $e->getMessage(),
+                'error' => 'Meta message request failed',
             ]);
 
             $this->recipient->update([
                 'status' => 'failed',
-                'error_message' => $e->getMessage(),
+                'error_message' => 'Meta message request failed',
             ]);
 
             $this->campaign->increment('failed_count');

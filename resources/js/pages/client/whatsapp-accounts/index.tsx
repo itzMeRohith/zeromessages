@@ -2,6 +2,7 @@ import { Head, useForm, usePage, router } from '@inertiajs/react';
 import { Smartphone, Plus, Copy, Trash2, BookOpen } from 'lucide-react';
 import * as React from 'react';
 import { toast } from 'sonner';
+import WhatsappAccountController from '@/actions/App/Http/Controllers/Client/WhatsappAccountController';
 import { Button } from '@/components/ui/button';
 import type { Column } from '@/components/ui/data-table';
 import { DataTable } from '@/components/ui/data-table';
@@ -28,8 +29,9 @@ interface WhatsappAccount {
     phone_number_id: string;
     waba_id: string;
     app_id: string | null;
-    app_secret: string | null;
-    access_token: string | null;
+    has_app_secret: boolean;
+    has_access_token: boolean;
+    webhook_subscription_status: string;
     verified_at: string | null;
     created_at: string;
 }
@@ -37,34 +39,99 @@ interface WhatsappAccount {
 interface AccountsIndexProps {
     accounts: WhatsappAccount[];
     webhook_url: string;
+    webhook_verify_token: string;
 }
 
 export default function AccountsIndex({
     accounts,
     webhook_url,
+    webhook_verify_token,
 }: AccountsIndexProps) {
-    const { whatsapp_app_id, whatsapp_config_id } = usePage().props as any;
+    const {
+        whatsapp_app_id,
+        whatsapp_config_id,
+        whatsapp_embedded_signup_enabled,
+        whatsapp_api_version,
+    } = usePage().props as any;
 
     const [isLinkOpen, setIsLinkOpen] = React.useState(false);
     const [isEditOpen, setIsEditOpen] = React.useState(false);
     const [editingAccount, setEditingAccount] =
         React.useState<WhatsappAccount | null>(null);
     const [activeTab, setActiveTab] = React.useState<'facebook' | 'manual'>(
-        'facebook',
+        'manual',
     );
+    const signupSession = React.useRef<{
+        phone_number_id: string;
+        waba_id: string;
+    } | null>(null);
     const [guideStep, setGuideStep] = React.useState(1);
-
-    React.useEffect(() => {
-        if (!whatsapp_app_id) {
+    const signupCode = React.useRef<string | null>(null);
+    const completeSignup = React.useCallback(() => {
+        if (!signupCode.current || !signupSession.current) {
             return;
         }
 
+        const data = { code: signupCode.current, ...signupSession.current };
+        signupCode.current = null;
+        signupSession.current = null;
+        router.post(WhatsappAccountController.embeddedSignup.url(), data, {
+            onSuccess: () => setIsLinkOpen(false),
+            onError: () =>
+                toast.error(
+                    'Meta connection failed. Check configuration or use manual setup.',
+                ),
+        });
+    }, []);
+
+    React.useEffect(() => {
+        if (
+            !whatsapp_embedded_signup_enabled ||
+            !whatsapp_app_id ||
+            !whatsapp_config_id
+        ) {
+            return;
+        }
+
+        const receiveSession = (event: MessageEvent) => {
+            if (
+                ![
+                    'https://www.facebook.com',
+                    'https://web.facebook.com',
+                ].includes(event.origin)
+            ) {
+                return;
+            }
+
+            try {
+                const payload =
+                    typeof event.data === 'string'
+                        ? JSON.parse(event.data)
+                        : event.data;
+
+                if (
+                    payload?.type === 'WA_EMBEDDED_SIGNUP' &&
+                    payload.event?.startsWith('FINISH') &&
+                    /^\d+$/.test(payload.data?.phone_number_id) &&
+                    /^\d+$/.test(payload.data?.waba_id)
+                ) {
+                    signupSession.current = {
+                        phone_number_id: payload.data.phone_number_id,
+                        waba_id: payload.data.waba_id,
+                    };
+                    completeSignup();
+                }
+            } catch {
+                /* Ignore unrelated window messages. */
+            }
+        };
+        window.addEventListener('message', receiveSession);
         (window as any).fbAsyncInit = function () {
             (window as any).FB.init({
                 appId: whatsapp_app_id,
                 cookie: true,
                 xfbml: true,
-                version: 'v25.0',
+                version: whatsapp_api_version,
             });
         };
 
@@ -73,33 +140,42 @@ export default function AccountsIndex({
         script.async = true;
         script.defer = true;
         document.body.appendChild(script);
-    }, [whatsapp_app_id]);
+
+        return () => {
+            window.removeEventListener('message', receiveSession);
+            script.remove();
+            delete (window as any).fbAsyncInit;
+        };
+    }, [
+        whatsapp_app_id,
+        whatsapp_config_id,
+        whatsapp_embedded_signup_enabled,
+        whatsapp_api_version,
+        completeSignup,
+    ]);
 
     const handleFacebookLogin = () => {
+        if (
+            !whatsapp_embedded_signup_enabled ||
+            !whatsapp_app_id ||
+            !whatsapp_config_id
+        ) {
+            return;
+        }
+
         if (!(window as any).FB) {
             toast.error('Facebook SDK not loaded yet. Please refresh.');
 
             return;
         }
 
+        signupSession.current = null;
+        signupCode.current = null;
         (window as any).FB.login(
             (response: any) => {
                 if (response.authResponse) {
-                    const code = response.authResponse.code;
-                    router.post(
-                        '/dashboard/whatsapp-accounts/embedded-signup',
-                        {
-                            code: code,
-                        },
-                        {
-                            onSuccess: () => {
-                                setIsLinkOpen(false);
-                                toast.success(
-                                    'Successfully linked accounts from Facebook!',
-                                );
-                            },
-                        },
-                    );
+                    signupCode.current = response.authResponse.code;
+                    completeSignup();
                 } else {
                     toast.error(
                         'User cancelled login or did not fully authorize.',
@@ -111,9 +187,7 @@ export default function AccountsIndex({
                 response_type: 'code',
                 override_default_response_type: true,
                 extras: {
-                    feature: 'whatsapp_embedded_signup',
-                    featureType: 'only_waba_sharing',
-                    version: 2,
+                    setup: {},
                 },
             },
         );
@@ -139,13 +213,10 @@ export default function AccountsIndex({
 
     const handleLinkSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        linkForm.post('/dashboard/whatsapp-accounts/request-code', {
+        linkForm.post(WhatsappAccountController.requestCode.url(), {
             onSuccess: () => {
                 setIsLinkOpen(false);
                 linkForm.reset();
-                toast.success(
-                    'WhatsApp number linked and activated successfully!',
-                );
             },
         });
     };
@@ -157,7 +228,7 @@ export default function AccountsIndex({
             return;
         }
 
-        editForm.put(`/dashboard/whatsapp-accounts/${editingAccount.id}`, {
+        editForm.put(WhatsappAccountController.update.url(editingAccount.id), {
             onSuccess: () => {
                 setIsEditOpen(false);
                 setEditingAccount(null);
@@ -173,7 +244,7 @@ export default function AccountsIndex({
                 'Are you sure you want to delete this WhatsApp number? This cannot be undone.',
             )
         ) {
-            router.delete(`/dashboard/whatsapp-accounts/${id}`, {
+            router.delete(WhatsappAccountController.destroy.url(id), {
                 onSuccess: () => {
                     toast.success('WhatsApp number deleted successfully.');
                 },
@@ -209,6 +280,41 @@ export default function AccountsIndex({
             header: 'Status',
             accessorKey: 'status',
             cell: (row) => <StatusBadge status={row.status} />,
+        },
+        {
+            header: 'Webhooks',
+            accessorKey: 'webhook_subscription_status',
+            cell: (row) => (
+                <div>
+                    <span>{row.webhook_subscription_status}</span>
+                    {row.webhook_subscription_status !== 'subscribed' && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                                router.post(
+                                    WhatsappAccountController.subscribe.url(
+                                        row.id,
+                                    ),
+                                    {},
+                                    {
+                                        onError: () =>
+                                            toast.error(
+                                                'Subscription could not be validated. Update the account credentials and retry.',
+                                            ),
+                                    },
+                                )
+                            }
+                        >
+                            Retry subscription
+                        </Button>
+                    )}
+                    <div className="text-xs text-muted-foreground">
+                        Token: {row.has_access_token ? '????????' : 'Missing'} ?
+                        Secret: {row.has_app_secret ? '????????' : 'Missing'}
+                    </div>
+                </div>
+            ),
         },
         {
             header: 'Quality Rating',
@@ -338,7 +444,7 @@ export default function AccountsIndex({
                             <DialogTrigger asChild>
                                 <Button className="gap-2 bg-emerald-600 text-white hover:bg-emerald-700">
                                     <Plus className="h-4 w-4" />
-                                    <span>Connect WhatsApp Number</span>
+                                    <span>Connect WhatsApp Account</span>
                                 </Button>
                             </DialogTrigger>
                             <DialogContent
@@ -358,58 +464,87 @@ export default function AccountsIndex({
                                     </DialogDescription>
                                 </DialogHeader>
 
-                                {/* Tabs Navigation */}
-                                <div className="my-4 flex border-b border-zinc-200 dark:border-zinc-800">
-                                    <button
-                                        type="button"
-                                        onClick={() => setActiveTab('facebook')}
-                                        className={`flex-1 border-b-2 pb-2.5 text-xs font-semibold transition-colors ${
-                                            activeTab === 'facebook'
-                                                ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
-                                                : 'border-transparent text-muted-foreground hover:text-foreground'
-                                        }`}
-                                    >
-                                        Connect via Facebook
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setActiveTab('manual')}
-                                        className={`flex-1 border-b-2 pb-2.5 text-xs font-semibold transition-colors ${
-                                            activeTab === 'manual'
-                                                ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
-                                                : 'border-transparent text-muted-foreground hover:text-foreground'
-                                        }`}
-                                    >
-                                        Manual Setup
-                                    </button>
+                                <div className="space-y-2 text-xs">
+                                    <Label>Meta callback URL</Label>
+                                    <Input readOnly value={webhook_url} />
+                                    <Label>
+                                        Meta webhook verification token
+                                    </Label>
+                                    <Input
+                                        readOnly
+                                        value={webhook_verify_token}
+                                    />
+                                    <p>
+                                        Configure these in your Meta app
+                                        dashboard. Connecting subscribes the app
+                                        to the WABA; it does not change your
+                                        existing callback URL.
+                                    </p>
                                 </div>
-
-                                {/* Facebook Connection Tab */}
-                                {activeTab === 'facebook' && (
-                                    <div className="space-y-6 py-2">
-                                        <div className="text-xs leading-relaxed text-muted-foreground">
-                                            Log in with your Facebook account to
-                                            automatically discover, import, and
-                                            sync your WhatsApp Business Accounts
-                                            (WABA) and phone numbers.
-                                        </div>
-
-                                        <div className="flex justify-center py-2">
-                                            <Button
-                                                onClick={handleFacebookLogin}
-                                                className="w-full gap-2 bg-[#1877f2] py-5 text-white hover:bg-[#166fe5]"
-                                            >
-                                                <svg
-                                                    className="h-4 w-4 fill-white"
-                                                    viewBox="0 0 24 24"
-                                                >
-                                                    <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
-                                                </svg>
-                                                <span>Link via Facebook</span>
-                                            </Button>
-                                        </div>
+                                {/* Tabs Navigation */}
+                                {whatsapp_embedded_signup_enabled && (
+                                    <div className="my-4 flex border-b border-zinc-200 dark:border-zinc-800">
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                setActiveTab('facebook')
+                                            }
+                                            className={`flex-1 border-b-2 pb-2.5 text-xs font-semibold transition-colors ${
+                                                activeTab === 'facebook'
+                                                    ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
+                                                    : 'border-transparent text-muted-foreground hover:text-foreground'
+                                            }`}
+                                        >
+                                            Connect via Facebook
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                setActiveTab('manual')
+                                            }
+                                            className={`flex-1 border-b-2 pb-2.5 text-xs font-semibold transition-colors ${
+                                                activeTab === 'manual'
+                                                    ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
+                                                    : 'border-transparent text-muted-foreground hover:text-foreground'
+                                            }`}
+                                        >
+                                            Manual Setup
+                                        </button>
                                     </div>
                                 )}
+
+                                {/* Facebook Connection Tab */}
+                                {whatsapp_embedded_signup_enabled &&
+                                    activeTab === 'facebook' && (
+                                        <div className="space-y-6 py-2">
+                                            <div className="text-xs leading-relaxed text-muted-foreground">
+                                                Log in with your Facebook
+                                                account to automatically
+                                                discover, import, and sync your
+                                                WhatsApp Business Accounts
+                                                (WABA) and phone numbers.
+                                            </div>
+
+                                            <div className="flex justify-center py-2">
+                                                <Button
+                                                    onClick={
+                                                        handleFacebookLogin
+                                                    }
+                                                    className="w-full gap-2 bg-[#1877f2] py-5 text-white hover:bg-[#166fe5]"
+                                                >
+                                                    <svg
+                                                        className="h-4 w-4 fill-white"
+                                                        viewBox="0 0 24 24"
+                                                    >
+                                                        <path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z" />
+                                                    </svg>
+                                                    <span>
+                                                        Link via Facebook
+                                                    </span>
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    )}
 
                                 {/* Manual Setup Tab */}
                                 {activeTab === 'manual' && (
@@ -682,11 +817,11 @@ export default function AccountsIndex({
                                                 <div className="space-y-2 rounded-lg border border-emerald-500/10 bg-emerald-500/5 p-3 text-left">
                                                     <div className="flex items-center justify-between">
                                                         <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                                                            Your webhook URL
+                                                            Webhook callback URL
                                                         </span>
                                                         <span className="inline-flex items-center gap-1 rounded bg-emerald-100/80 px-2 py-0.5 text-[10px] font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-400">
                                                             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500"></span>
-                                                            Connected
+                                                            Configure in Meta
                                                         </span>
                                                     </div>
                                                     <div className="flex gap-2">
@@ -844,7 +979,8 @@ export default function AccountsIndex({
                                                                         .value,
                                                                 )
                                                             }
-                                                            placeholder="Leave empty to keep unchanged"
+                                                            placeholder="Required Meta credential"
+                                                            required
                                                         />
                                                         {linkForm.errors
                                                             .access_token && (
@@ -882,7 +1018,8 @@ export default function AccountsIndex({
                                                                         .value,
                                                                 )
                                                             }
-                                                            placeholder="Leave empty to keep unchanged"
+                                                            placeholder="Required Meta credential"
+                                                            required
                                                         />
                                                         {linkForm.errors
                                                             .app_secret && (
@@ -917,7 +1054,7 @@ export default function AccountsIndex({
                                                     size="sm"
                                                     className="bg-emerald-600 text-white hover:bg-emerald-700"
                                                 >
-                                                    Link Account
+                                                    Connect WhatsApp Account
                                                 </Button>
                                             </DialogFooter>
                                         </form>
@@ -1108,7 +1245,7 @@ export default function AccountsIndex({
                 <DataTable
                     columns={columns}
                     data={accounts}
-                    emptyMessage="No WhatsApp numbers linked yet. Click 'Link WhatsApp Number' to begin onboarding."
+                    emptyMessage="No WhatsApp accounts connected yet. Click 'Connect WhatsApp Account' to begin."
                 />
             </div>
         </>

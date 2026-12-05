@@ -37,5 +37,5 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
-        //
+        $exceptions->dontFlash(['access_token', 'app_secret', 'code', 'variables', 'body']);
     })->create();

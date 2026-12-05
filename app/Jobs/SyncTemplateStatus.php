@@ -70,7 +70,7 @@ class SyncTemplateStatus implements ShouldQueue
                 }
             } catch (\Exception $e) {
                 Log::error("Failed to sync template status: {$template->name}", [
-                    'error' => $e->getMessage(),
+                    'error' => 'Meta template request failed',
                 ]);
             }
         }

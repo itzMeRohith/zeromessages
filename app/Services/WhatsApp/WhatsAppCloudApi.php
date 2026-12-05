@@ -11,7 +11,7 @@ class WhatsAppCloudApi
     protected string $apiUrl;
 
     protected string $apiVersion;
- 
+
     /**
      * Create a new WhatsApp Cloud API instance.
      */
@@ -42,6 +42,8 @@ class WhatsAppCloudApi
 
         return Http::baseUrl("{$this->apiUrl}/{$this->apiVersion}")
             ->withToken($token)
+            ->connectTimeout(10)
+            ->timeout(30)
             ->acceptJson()
             ->throw();
     }
@@ -153,9 +155,19 @@ class WhatsAppCloudApi
      */
     public function getTemplates(string $wabaId): array
     {
-        $response = $this->client()->get("{$wabaId}/message_templates");
+        $templates = [];
+        $after = null;
+        do {
+            $response = $this->client()->get("{$wabaId}/message_templates", array_filter([
+                'fields' => 'id,name,language,category,status,components,parameter_format,rejected_reason',
+                'limit' => 100, 'after' => $after,
+            ]));
+            $templates = array_merge($templates, $response->json('data', []));
+            $next = $response->json('paging.cursors.after');
+            $after = $response->json('paging.next') && $next !== $after ? $next : null;
+        } while ($after);
 
-        return $response->json('data', []);
+        return $templates;
     }
 
     /**

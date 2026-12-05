@@ -45,6 +45,9 @@ class MessageApiController extends Controller
         try {
             $response = $whatsAppApi->sendTextMessage($account->phone_number_id, $to, $validated['body']);
             $msgId = $response->json('messages.0.id');
+            if (! is_string($msgId) || $msgId === '') {
+                throw new \RuntimeException('Meta message ID missing');
+            }
 
             // Log in local inbox chat database so it is visible in UI
             $chat = $account->chats()->firstOrCreate(
@@ -75,10 +78,10 @@ class MessageApiController extends Controller
         } catch (\Exception $e) {
             Log::error('API outbound text message failed', [
                 'tenant_id' => $tenant->id,
-                'error' => $e->getMessage(),
+                'error' => 'Meta request failed',
             ]);
 
-            return response()->json(['error' => 'Failed to send message: '.$e->getMessage()], 422);
+            return response()->json(['error' => 'Failed to send message. Check Meta credentials and template parameters.'], 422);
         }
     }
 
@@ -116,10 +119,15 @@ class MessageApiController extends Controller
         $template = $tenant->messageTemplates()
             ->where('whatsapp_account_id', $account->id)
             ->where('name', $validated['template_name'])
+            ->where('language', $validated['language'] ?? 'en')
             ->first();
 
         if (! $template) {
             return response()->json(['error' => 'Template not found for this WhatsApp account.'], 404);
+        }
+
+        if (! $template->isApproved()) {
+            return response()->json(['error' => 'Template is not approved.'], 422);
         }
 
         // Build template components from variables array (body, buttons, etc.)
@@ -143,6 +151,9 @@ class MessageApiController extends Controller
                 $components
             );
             $msgId = $response->json('messages.0.id');
+            if (! is_string($msgId) || $msgId === '') {
+                throw new \RuntimeException('Meta message ID missing');
+            }
 
             // Log in local inbox chat database so it is visible in UI
             $chat = $account->chats()->firstOrCreate(
@@ -163,7 +174,6 @@ class MessageApiController extends Controller
                 }
             }
 
-
             $message = $chat->messages()->create([
                 'direction' => 'outbound',
                 'message_type' => 'template',
@@ -183,10 +193,10 @@ class MessageApiController extends Controller
         } catch (\Exception $e) {
             Log::error('API outbound template message failed', [
                 'tenant_id' => $tenant->id,
-                'error' => $e->getMessage(),
+                'error' => 'Meta request failed',
             ]);
 
-            return response()->json(['error' => 'Failed to send message: '.$e->getMessage()], 422);
+            return response()->json(['error' => 'Failed to send message. Check Meta credentials and template parameters.'], 422);
         }
     }
 }

@@ -5,6 +5,7 @@ namespace App\Http\Middleware;
 use App\Models\SystemNotification;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
+use Laravel\Fortify\Features;
 
 class HandleInertiaRequests extends Middleware
 {
@@ -87,9 +88,11 @@ class HandleInertiaRequests extends Middleware
             'auth' => [
                 'user' => $user,
             ],
-            'passkeysEnabled' => \Laravel\Fortify\Features::enabled(\Laravel\Fortify\Features::passkeys()),
-            'whatsapp_app_id' => config('whatsapp.app_id', ''),
-            'whatsapp_config_id' => config('whatsapp.config_id', ''),
+            'passkeysEnabled' => Features::enabled(Features::passkeys()),
+            'whatsapp_embedded_signup_enabled' => config('whatsapp.embedded_signup_enabled') && ctype_digit((string) config('whatsapp.app_id')) && ctype_digit((string) config('whatsapp.config_id')),
+            'whatsapp_api_version' => config('whatsapp.api_version'),
+            'whatsapp_app_id' => config('whatsapp.embedded_signup_enabled') ? config('whatsapp.app_id', '') : '',
+            'whatsapp_config_id' => config('whatsapp.embedded_signup_enabled') ? config('whatsapp.config_id', '') : '',
             'sidebarOpen' => ! $request->hasCookie('sidebar_state') || $request->cookie('sidebar_state') === 'true',
             'notifications' => $notifications,
             'unshownToasts' => $unshownToasts,

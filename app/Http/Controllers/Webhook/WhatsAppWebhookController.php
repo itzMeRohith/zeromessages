@@ -18,7 +18,7 @@ class WhatsAppWebhookController extends Controller
         $result = $handler->verifySubscription($request, $tenant_token);
 
         if ($result['verified']) {
-            return response($result['challenge'], 200);
+            return response($result['challenge'], 200, ['Content-Type' => 'text/plain']);
         }
 
         return response('Forbidden', 403);
@@ -31,10 +31,6 @@ class WhatsAppWebhookController extends Controller
     {
 
         if (! $handler->isValidSignature($request, $tenant_token)) {
-            \Illuminate\Support\Facades\Log::warning('WhatsApp Webhook signature verification failed', [
-                'tenant_token' => $tenant_token,
-                'signature_header' => $request->header('X-Hub-Signature-256'),
-            ]);
             return response()->json(['error' => 'Invalid signature'], 403);
         }
 

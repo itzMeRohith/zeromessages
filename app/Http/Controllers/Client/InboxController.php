@@ -9,6 +9,7 @@ use App\Models\WhatsappChat;
 use App\Services\WhatsApp\WhatsAppCloudApi;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -183,7 +184,6 @@ class InboxController extends Controller
 
                 $approxBody = $template->formatBodyText($validated['variables'] ?? []);
 
-
                 $message = $chat->messages()->create([
                     'direction' => 'outbound',
                     'message_type' => 'template',
@@ -198,13 +198,13 @@ class InboxController extends Controller
 
             return response()->json($message);
         } catch (\Exception $e) {
-            \Illuminate\Support\Facades\Log::error('Inbox reply sending failed', [
+            Log::error('Inbox reply sending failed', [
                 'chat_id' => $chat->id,
                 'customer_phone' => $chat->customer_phone,
-                'error' => $e->getMessage(),
+                'error' => 'Meta message request failed',
             ]);
 
-            return response()->json(['error' => $e->getMessage()], 422);
+            return response()->json(['error' => 'Meta message request failed'], 422);
         }
     }
 }

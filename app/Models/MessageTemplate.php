@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 #[Fillable([
     'tenant_id', 'whatsapp_account_id', 'meta_template_id', 'name',
-    'language', 'category', 'status', 'components', 'rejection_reason',
+    'parameter_format', 'language', 'category', 'status', 'components', 'rejection_reason',
 ])]
 class MessageTemplate extends Model
 {
@@ -66,7 +66,7 @@ class MessageTemplate extends Model
      * Map a flat array of values to the template body parameters format.
      * Supports both named and positional parameters.
      *
-     * @param array<int, string> $values
+     * @param  array<int, string>  $values
      * @return array<int, array<string, string>>
      */
     public function getBodyParameters(array $values): array
@@ -94,9 +94,9 @@ class MessageTemplate extends Model
             preg_match_all('/\{\{\s*([^}]+)\s*\}\}/', $text, $matches);
 
             if (! empty($matches[1])) {
-                foreach ($matches[1] as $index => $paramName) {
+                foreach (array_values(array_unique($matches[1])) as $index => $paramName) {
                     $paramName = trim($paramName);
-                    $value = $values[$index] ?? '';
+                    $value = $values[ctype_digit($paramName) ? (int) $paramName - 1 : $paramName] ?? $values[$index] ?? '';
 
                     $param = [
                         'type' => 'text',
@@ -115,7 +115,11 @@ class MessageTemplate extends Model
             }
         }
 
-        // Fallback to positional mapping if we can't parse or find placeholders
+        if ($bodyComponent) {
+            return [];
+        }
+
+        // Fallback for legacy templates without a stored body definition.
         foreach ($values as $value) {
             $parameters[] = [
                 'type' => 'text',
@@ -166,11 +170,11 @@ class MessageTemplate extends Model
 
             foreach ($component['buttons'] as $buttonIndex => $button) {
                 $buttonType = strtoupper($button['type'] ?? '');
-                if ($buttonType !== 'URL') {
+                if (! in_array($buttonType, ['URL', 'OTP'])) {
                     continue;
                 }
 
-                $url = $button['url'] ?? '';
+                $url = $buttonType === 'OTP' ? '{{1}}' : ($button['url'] ?? '');
                 preg_match_all('/\{\{\s*([^}]+)\s*\}\}/', $url, $urlMatches);
 
                 if (empty($urlMatches[1])) {
@@ -187,7 +191,7 @@ class MessageTemplate extends Model
                     }
                     $buttonParams[] = [
                         'type' => 'text',
-                        'text' => (string) ($values[$paramNumber] ?? ''),
+                        'text' => (string) ($values[! ctype_digit($paramName) ? $paramName : ($buttonType === 'OTP' || strtoupper($this->category) === 'AUTHENTICATION' ? 0 : $paramNumber)] ?? array_values($values)[$buttonType === 'OTP' || strtoupper($this->category) === 'AUTHENTICATION' ? 0 : $paramNumber] ?? ''),
                     ];
                 }
 
@@ -206,10 +210,13 @@ class MessageTemplate extends Model
     /**
      * Reconstruct the actual formatted message body with variables injected.
      *
-     * @param array<int, string> $values
+     * @param  array<int, string>  $values
      */
     public function formatBodyText(array $values): string
     {
+        if (strtoupper($this->category) === 'AUTHENTICATION') {
+            return 'Authentication code [REDACTED]';
+        }
         $components = $this->components;
 
         if (is_string($components)) {
@@ -237,7 +244,8 @@ class MessageTemplate extends Model
 
         if (! empty($matches[0])) {
             foreach ($matches[0] as $index => $placeholder) {
-                $value = $values[$index] ?? '';
+                $paramName = trim($matches[1][$index]);
+                $value = $values[ctype_digit($paramName) ? (int) $paramName - 1 : $paramName] ?? $values[$index] ?? '';
                 $pos = strpos($text, $placeholder);
                 if ($pos !== false) {
                     $text = substr_replace($text, (string) $value, $pos, strlen($placeholder));

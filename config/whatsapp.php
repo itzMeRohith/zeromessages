@@ -11,7 +11,9 @@ return [
     |
     */
 
-    'api_version' => env('WHATSAPP_API_VERSION', 'v21.0'),
+    'embedded_signup_enabled' => (bool) env('WHATSAPP_EMBEDDED_SIGNUP_ENABLED', false),
+
+    'api_version' => env('WHATSAPP_API_VERSION', 'v27.0'),
 
     /*
     |--------------------------------------------------------------------------

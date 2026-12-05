@@ -108,7 +108,7 @@ class MessageTemplateController extends Controller
 
             Inertia::flash('toast', ['type' => 'success', 'message' => __('Template submitted for approval.')]);
         } catch (\Exception $e) {
-            Inertia::flash('toast', ['type' => 'error', 'message' => __('Failed to create template: ').$e->getMessage()]);
+            Inertia::flash('toast', ['type' => 'error', 'message' => __('Failed to create template. Check Meta permissions and template requirements.')]);
         }
 
         return to_route('client.templates.index');
@@ -169,7 +169,7 @@ class MessageTemplateController extends Controller
 
             Inertia::flash('toast', ['type' => 'success', 'message' => __('Template deleted successfully.')]);
         } catch (\Exception $e) {
-            Inertia::flash('toast', ['type' => 'error', 'message' => __('Failed to delete template: ').$e->getMessage()]);
+            Inertia::flash('toast', ['type' => 'error', 'message' => __('Failed to delete template. Check Meta permissions and retry.')]);
         }
 
         return to_route('client.templates.index');
@@ -225,6 +225,7 @@ class MessageTemplateController extends Controller
                             'category' => $remoteTemplate['category'] ?? 'UTILITY',
                             'status' => $newStatus,
                             'components' => $remoteTemplate['components'] ?? [],
+                            'parameter_format' => $remoteTemplate['parameter_format'] ?? 'POSITIONAL',
                             'rejection_reason' => $newStatus === 'rejected'
                                 ? ($remoteTemplate['rejected_reason'] ?? 'Rejected by Meta')
                                 : null,
@@ -234,7 +235,10 @@ class MessageTemplateController extends Controller
                     $syncedCount++;
                 }
             } catch (\Exception $e) {
-                Log::error("Failed to sync templates for WABA {$wabaId}: ".$e->getMessage());
+                Log::warning('Meta template synchronization failed', ['account_id' => $account->id]);
+                Inertia::flash('toast', ['type' => 'error', 'message' => 'Template synchronization failed. Check Meta access and retry.']);
+
+                return back();
             }
         }
 

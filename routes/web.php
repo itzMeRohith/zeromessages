@@ -39,6 +39,7 @@ Route::middleware(['auth', 'verified', 'client'])
             Route::post('whatsapp-accounts/{account}/verify', [WhatsappAccountController::class, 'verify'])->name('whatsapp-accounts.verify');
             Route::post('whatsapp-accounts/sync', [WhatsappAccountController::class, 'sync'])->name('whatsapp-accounts.sync');
             Route::post('whatsapp-accounts/embedded-signup', [WhatsappAccountController::class, 'embeddedSignup'])->name('whatsapp-accounts.embedded-signup');
+            Route::post('whatsapp-accounts/{account}/subscribe', [WhatsappAccountController::class, 'subscribe'])->name('whatsapp-accounts.subscribe');
             Route::put('whatsapp-accounts/{account}', [WhatsappAccountController::class, 'update'])->name('whatsapp-accounts.update');
             Route::delete('whatsapp-accounts/{account}', [WhatsappAccountController::class, 'destroy'])->name('whatsapp-accounts.destroy');
 

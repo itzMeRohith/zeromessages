@@ -12,10 +12,12 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 #[Fillable([
     'tenant_id', 'waba_id', 'app_id', 'app_secret', 'phone_number_id', 'phone_number',
     'display_name', 'status', 'quality_rating', 'verified_at', 'access_token',
-    'messaging_limit_tier',
+    'messaging_limit_tier', 'webhook_subscription_status',
 ])]
 class WhatsappAccount extends Model
 {
+    protected $hidden = ['access_token', 'app_secret', 'verification_code'];
+
     /** @use HasFactory<WhatsappAccountFactory> */
     use HasFactory;
 
@@ -28,6 +30,8 @@ class WhatsappAccount extends Model
     {
         return [
             'verified_at' => 'datetime',
+            'access_token' => 'encrypted',
+            'app_secret' => 'encrypted',
         ];
     }
 

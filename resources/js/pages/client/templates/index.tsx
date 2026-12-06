@@ -1,11 +1,11 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { Plus, RefreshCw, Trash2, Eye } from 'lucide-react';
 import * as React from 'react';
-import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import type { Column } from '@/components/ui/data-table';
 import { DataTable } from '@/components/ui/data-table';
 import { StatusBadge } from '@/components/ui/status-badge';
+import { index, sync, create, show, destroy } from '@/routes/client/templates';
 
 interface MessageTemplate {
     id: number;
@@ -14,6 +14,7 @@ interface MessageTemplate {
     category: string;
     status: string;
     phone_number: string;
+    waba_id: string;
     rejection_reason: string | null;
     created_at: string;
 }
@@ -27,22 +28,45 @@ interface PaginatedTemplates {
 
 interface TemplatesIndexProps {
     templates: PaginatedTemplates;
+    accounts: { id: number; phone_number: string; waba_id: string }[];
+    filters: Record<string, string>;
 }
 
-export default function TemplatesIndex({ templates }: TemplatesIndexProps) {
+export default function TemplatesIndex({
+    templates,
+    accounts,
+    filters,
+}: TemplatesIndexProps) {
+    const [filterValues, setFilterValues] = React.useState(filters);
+    const [syncResult, setSyncResult] = React.useState<{
+        message: string;
+        synced_at: string;
+        failed_accounts: {
+            account_id: number;
+            waba_id: string;
+            message: string;
+            code: number | null;
+            fbtrace_id: string | null;
+        }[];
+        failed_templates: {
+            account_id: number;
+            message: string;
+            code: number | null;
+            fbtrace_id: string | null;
+        }[];
+    } | null>(null);
     const [syncing, setSyncing] = React.useState(false);
 
     const handleSync = () => {
         setSyncing(true);
         router.post(
-            '/dashboard/templates/sync',
+            sync.url(),
             {},
             {
-                onSuccess: () => {
-                    setSyncing(false);
-                    toast.success(
-                        'Sync job dispatched. Check back in a few moments!',
-                    );
+                onFlash: (flash) => {
+                    if (flash.template_sync) {
+                        setSyncResult(flash.template_sync as typeof syncResult);
+                    }
                 },
                 onFinish: () => setSyncing(false),
             },
@@ -55,11 +79,7 @@ export default function TemplatesIndex({ templates }: TemplatesIndexProps) {
                 `Are you sure you want to delete template "${name}" from Meta and ZeroMsg?`,
             )
         ) {
-            router.delete(`/dashboard/templates/${templateId}`, {
-                onSuccess: () => {
-                    toast.success('Template deleted successfully');
-                },
-            });
+            router.delete(destroy.url(templateId));
         }
     };
 
@@ -74,7 +94,7 @@ export default function TemplatesIndex({ templates }: TemplatesIndexProps) {
                         {row.name}
                     </span>
                     <span className="font-mono text-[10px] text-muted-foreground">
-                        Channel: {row.phone_number}
+                        Channel: {row.phone_number} | WABA: {row.waba_id}
                     </span>
                 </div>
             ),
@@ -125,7 +145,7 @@ export default function TemplatesIndex({ templates }: TemplatesIndexProps) {
                 <div className="flex justify-end gap-2">
                     <Button size="sm" variant="ghost" asChild>
                         <Link
-                            href={`/dashboard/templates/${row.id}`}
+                            href={show.url(row.id)}
                             className="inline-flex items-center gap-1.5"
                         >
                             <Eye className="h-4 w-4" />
@@ -172,13 +192,17 @@ export default function TemplatesIndex({ templates }: TemplatesIndexProps) {
                             <RefreshCw
                                 className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`}
                             />
-                            <span>Sync Statuses</span>
+                            <span>
+                                {syncing
+                                    ? 'Synchronizing...'
+                                    : 'Sync Templates from Meta'}
+                            </span>
                         </Button>
                         <Button
                             className="gap-2 bg-emerald-600 text-white hover:bg-emerald-700"
                             asChild
                         >
-                            <Link href="/dashboard/templates/create">
+                            <Link href={create.url()}>
                                 <Plus className="h-4 w-4" />
                                 <span>Create Template</span>
                             </Link>
@@ -186,20 +210,96 @@ export default function TemplatesIndex({ templates }: TemplatesIndexProps) {
                     </div>
                 </div>
 
+                <form
+                    className="flex flex-wrap items-end gap-3"
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        router.get(index.url(), filterValues, {
+                            preserveState: true,
+                        });
+                    }}
+                >
+                    <label className="text-sm">
+                        WhatsApp account
+                        <select
+                            aria-label="WhatsApp account"
+                            className="block rounded border bg-background p-2"
+                            value={filterValues.account ?? ''}
+                            onChange={(event) =>
+                                setFilterValues({
+                                    ...filterValues,
+                                    account: event.target.value,
+                                })
+                            }
+                        >
+                            <option value="">All accounts</option>
+                            {accounts.map((account) => (
+                                <option key={account.id} value={account.id}>
+                                    {account.phone_number} | WABA{' '}
+                                    {account.waba_id}
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                    {['name', 'category', 'language', 'status'].map((field) => (
+                        <label key={field} className="text-sm capitalize">
+                            {field === 'status' ? 'Approval status' : field}
+                            <input
+                                aria-label={field}
+                                className="block rounded border bg-background p-2"
+                                value={filterValues[field] ?? ''}
+                                onChange={(event) =>
+                                    setFilterValues({
+                                        ...filterValues,
+                                        [field]: event.target.value,
+                                    })
+                                }
+                                placeholder={
+                                    field === 'category'
+                                        ? 'UTILITY'
+                                        : field === 'status'
+                                          ? 'approved'
+                                          : field === 'language'
+                                            ? 'en'
+                                            : 'Template name'
+                                }
+                            />
+                        </label>
+                    ))}
+                    <Button type="submit" variant="outline">
+                        Apply filters
+                    </Button>
+                </form>
+                {syncResult && (
+                    <div role="status" className="rounded border p-3 text-sm">
+                        <p>{syncResult.message}</p>
+                        <p>Synchronization: {syncResult.synced_at}</p>
+                        {[
+                            ...syncResult.failed_accounts,
+                            ...syncResult.failed_templates,
+                        ].map((failure, i) => (
+                            <p key={i}>
+                                Account {failure.account_id}: {failure.message}{' '}
+                                {failure.code !== null &&
+                                    `Meta code ${failure.code}`}{' '}
+                                {failure.fbtrace_id &&
+                                    `Trace ${failure.fbtrace_id}`}
+                            </p>
+                        ))}
+                    </div>
+                )}
                 {/* Templates DataTable */}
                 <DataTable
                     columns={columns}
                     data={templates.data}
-                    searchKey="name"
-                    searchPlaceholder="Filter templates by name..."
                     pagination={{
                         currentPage: templates.current_page,
                         lastPage: templates.last_page,
                         total: templates.total,
                         onPageChange: (page) => {
                             router.get(
-                                '/dashboard/templates',
-                                { page },
+                                index.url(),
+                                { ...filters, page },
                                 { preserveState: true },
                             );
                         },

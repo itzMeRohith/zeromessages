@@ -50,6 +50,7 @@
     },
     "scripts": {
         "setup": [
+            "@php database/guard-local-install.php",
             "composer install",
             "@php -r \"file_exists('.env') || copy('.env.example', '.env');\"",
             "@php artisan key:generate",
@@ -58,6 +59,7 @@
             "npm run build"
         ],
         "zeromsg:install": [
+            "@php database/guard-local-install.php",
             "@php -r \"file_exists('.env') || copy('.env.example', '.env');\"",
             "@php -r \"file_exists('database/database.sqlite') || touch('database/database.sqlite');\"",
             "@php -r '$env = file_exists(\".env\") ? file_get_contents(\".env\") : \"\"; if (! preg_match(\"/^APP_KEY=.+/m\", $env)) { passthru(\"php artisan key:generate --ansi\"); }'",
@@ -66,6 +68,7 @@
             "npm run build"
         ],
         "zeromsg:demo": [
+            "@php database/guard-local-install.php",
             "@php artisan db:seed --force --ansi"
         ],
         "dev": [
@@ -102,6 +105,7 @@
             "@php -r \"file_exists('.env') || copy('.env.example', '.env');\""
         ],
         "post-create-project-cmd": [
+            "@php database/guard-local-install.php",
             "@php artisan key:generate --ansi",
             "@php -r \"file_exists('database/database.sqlite') || touch('database/database.sqlite');\"",
             "@php artisan migrate --graceful --ansi",

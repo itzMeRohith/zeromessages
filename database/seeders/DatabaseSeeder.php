@@ -14,6 +14,10 @@ class DatabaseSeeder extends Seeder
      */
     public function run(): void
     {
+        if (app()->isProduction()) {
+            throw new \RuntimeException('Demo seeding is disabled in production.');
+        }
+
         // 1. Create Community workspace
         $tenant = Tenant::updateOrCreate(
             ['email' => 'client@zeromsg.com'],

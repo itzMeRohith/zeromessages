@@ -1,7 +1,7 @@
 FROM php:8.4-apache-bookworm AS base
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    git unzip procps libicu-dev libonig-dev libzip-dev libpq-dev libsqlite3-dev supervisor \
+    git unzip procps libicu-dev libonig-dev libzip-dev libpq-dev libsqlite3-dev supervisor util-linux \
     && docker-php-ext-install -j"$(nproc)" bcmath intl mbstring pcntl pdo_mysql pdo_pgsql pdo_sqlite zip opcache \
     && pecl install redis && docker-php-ext-enable redis \
     && a2enmod rewrite headers setenvif \
@@ -16,7 +16,9 @@ COPY . .
 ENV COMPOSER_ALLOW_SUPERUSER=1
 RUN mkdir -p bootstrap/cache storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs \
     && composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader \
-    && npm ci && npm run build
+    && npm ci && npm run build \
+    && rm -f bootstrap/cache/config.php \
+    && find storage -type f -delete
 
 FROM base AS runtime
 ENV APP_ENV=production APP_DEBUG=false LOG_CHANNEL=stderr

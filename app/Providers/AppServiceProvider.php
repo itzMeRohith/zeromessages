@@ -2,13 +2,15 @@
 
 namespace App\Providers;
 
+use App\Services\Deployment\DeploymentGuard;
 use Carbon\CarbonImmutable;
+use Illuminate\Foundation\Events\DiagnosingHealth;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
-
-use Illuminate\Support\Facades\URL;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -30,6 +32,15 @@ class AppServiceProvider extends ServiceProvider
         // }
 
         $this->configureDefaults();
+        Event::listen(DiagnosingHealth::class, function (): void {
+            if (app()->isProduction()) {
+                try {
+                    app(DeploymentGuard::class)->ready();
+                } catch (\Throwable) {
+                    throw new \RuntimeException('Service not ready.');
+                }
+            }
+        });
     }
 
     /**

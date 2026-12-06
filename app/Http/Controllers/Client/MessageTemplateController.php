@@ -4,10 +4,10 @@ namespace App\Http\Controllers\Client;
 
 use App\Http\Controllers\Controller;
 use App\Models\MessageTemplate;
+use App\Services\WhatsApp\TemplateSynchronizer;
 use App\Services\WhatsApp\WhatsAppCloudApi;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Log;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -22,14 +22,21 @@ class MessageTemplateController extends Controller
 
         $templates = $tenant->messageTemplates()
             ->with('whatsappAccount')
+            ->when($request->filled('account'), fn ($query) => $query->where('whatsapp_account_id', $request->integer('account')))
+            ->when($request->filled('name'), fn ($query) => $query->where('name', 'like', '%'.$request->string('name').'%'))
+            ->when($request->filled('category'), fn ($query) => $query->where('category', $request->string('category')))
+            ->when($request->filled('language'), fn ($query) => $query->where('language', $request->string('language')))
+            ->when($request->filled('status'), fn ($query) => $query->where('status', $request->string('status')))
             ->latest()
             ->paginate(15)
+            ->withQueryString()
             ->through(fn (MessageTemplate $template): array => [
                 'id' => $template->id,
                 'name' => $template->name,
                 'language' => $template->language,
                 'category' => $template->category,
                 'status' => $template->status,
+                'waba_id' => $template->whatsappAccount->waba_id,
                 'phone_number' => $template->whatsappAccount->phone_number,
                 'rejection_reason' => $template->rejection_reason,
                 'created_at' => $template->created_at->format('Y-m-d H:i'),
@@ -37,6 +44,8 @@ class MessageTemplateController extends Controller
 
         return Inertia::render('client/templates/index', [
             'templates' => $templates,
+            'accounts' => $tenant->whatsappAccounts()->get(['id', 'phone_number', 'waba_id']),
+            'filters' => $request->only(['account', 'name', 'category', 'language', 'status']),
         ]);
     }
 
@@ -136,6 +145,7 @@ class MessageTemplateController extends Controller
                 'status' => $template->status,
                 'components' => $template->components,
                 'rejection_reason' => $template->rejection_reason,
+                'waba_id' => $template->whatsappAccount->waba_id,
                 'phone_number' => $template->whatsappAccount->phone_number,
                 'created_at' => $template->created_at->format('Y-m-d H:i'),
             ],
@@ -178,74 +188,11 @@ class MessageTemplateController extends Controller
     /**
      * Sync template statuses and definitions from Meta.
      */
-    public function sync(Request $request, WhatsAppCloudApi $whatsAppApi): RedirectResponse
+    public function sync(Request $request, TemplateSynchronizer $synchronizer): RedirectResponse
     {
-        $tenant = $request->user()->tenant;
-        $accounts = $tenant->whatsappAccounts()->where('status', 'active')->get();
-
-        if ($accounts->isEmpty()) {
-            Inertia::flash('toast', ['type' => 'warning', 'message' => __('No active WhatsApp accounts found to sync templates from.')]);
-
-            return to_route('client.templates.index');
-        }
-
-        $syncedCount = 0;
-
-        foreach ($accounts as $account) {
-            $wabaId = $account->waba_id;
-            if (! $wabaId) {
-                continue;
-            }
-
-            try {
-                if ($account->access_token) {
-                    $whatsAppApi->withToken($account->access_token);
-                } else {
-                    $whatsAppApi->withToken(null);
-                }
-
-                $remoteTemplates = $whatsAppApi->getTemplates($wabaId);
-
-                foreach ($remoteTemplates as $remoteTemplate) {
-                    $name = $remoteTemplate['name'] ?? null;
-                    if (! $name) {
-                        continue;
-                    }
-
-                    $newStatus = strtolower($remoteTemplate['status'] ?? 'pending');
-
-                    $tenant->messageTemplates()->updateOrCreate(
-                        [
-                            'whatsapp_account_id' => $account->id,
-                            'name' => $name,
-                            'language' => $remoteTemplate['language'] ?? 'en',
-                        ],
-                        [
-                            'meta_template_id' => $remoteTemplate['id'] ?? null,
-                            'category' => $remoteTemplate['category'] ?? 'UTILITY',
-                            'status' => $newStatus,
-                            'components' => $remoteTemplate['components'] ?? [],
-                            'parameter_format' => $remoteTemplate['parameter_format'] ?? 'POSITIONAL',
-                            'rejection_reason' => $newStatus === 'rejected'
-                                ? ($remoteTemplate['rejected_reason'] ?? 'Rejected by Meta')
-                                : null,
-                        ]
-                    );
-
-                    $syncedCount++;
-                }
-            } catch (\Exception $e) {
-                Log::warning('Meta template synchronization failed', ['account_id' => $account->id]);
-                Inertia::flash('toast', ['type' => 'error', 'message' => 'Template synchronization failed. Check Meta access and retry.']);
-
-                return back();
-            }
-        }
-
-        Inertia::flash('toast', [
-            'type' => 'success',
-            'message' => __(':count templates synced and updated successfully from Meta!', ['count' => $syncedCount]),
-        ]);
+        $result = $synchronizer->sync($request->user()->tenant);
+        Inertia::flash('template_sync', $result);
+        Inertia::flash('toast', ['type' => $result['success'] ? 'success' : 'error', 'message' => $result['message']]);
 
         return to_route('client.templates.index');
     }

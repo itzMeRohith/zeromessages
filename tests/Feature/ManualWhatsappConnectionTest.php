@@ -28,6 +28,7 @@ function fakeManualMeta(array $overrides = []): void
     Http::fake(array_merge([
         '*/debug_token*' => Http::response(['data' => ['is_valid' => true, 'app_id' => '333', 'scopes' => ['whatsapp_business_management', 'whatsapp_business_messaging']]]),
         '*/222/phone_numbers*' => Http::response(['data' => [['id' => '111']]]),
+        '*/222/message_templates*' => Http::response(['data' => []]),
         '*/222/subscribed_apps' => Http::response(['success' => true]),
         '*/222?*' => Http::response(['id' => '222']),
         '*/111?*' => Http::response(['id' => '111', 'display_phone_number' => '+15550001111', 'verified_name' => 'Synthetic Company']),
@@ -163,6 +164,16 @@ test('template synchronization paginates and preserves definitions without dupli
         ['id' => '703', 'name' => 'zaap_order_status_update', 'language' => 'en', 'category' => 'UTILITY', 'status' => 'APPROVED', 'parameter_format' => 'POSITIONAL', 'components' => [['type' => 'BUTTONS', 'buttons' => [['type' => 'URL', 'url' => 'https://example.test/track/{{1}}']]]]],
     ];
     Http::fake(function ($request) use ($templates) {
+        if (str_contains($request->url(), 'debug_token')) {
+            return Http::response(['data' => ['is_valid' => true, 'app_id' => '333', 'scopes' => ['whatsapp_business_management']]]);
+        }
+        if (str_contains($request->url(), '/222/phone_numbers')) {
+            return Http::response(['data' => [['id' => '111']]]);
+        }
+        if (! str_contains($request->url(), 'message_templates')) {
+            return Http::response(['id' => '222']);
+        }
+
         return ($request['after'] ?? null) === 'page2'
             ? Http::response(['data' => array_slice($templates, 1)])
             : Http::response(['data' => [$templates[0]], 'paging' => ['next' => 'https://example.test/untrusted', 'cursors' => ['after' => 'page2']]]);

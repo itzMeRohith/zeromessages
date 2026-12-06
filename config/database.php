@@ -2,6 +2,7 @@
 
 use Illuminate\Support\Str;
 use Pdo\Mysql;
+use Pdo\Sqlite;
 
 return [
 
@@ -35,9 +36,11 @@ return [
         'sqlite' => [
             'driver' => 'sqlite',
             'url' => env('DB_URL'),
-            'database' => env('DB_DATABASE', database_path('database.sqlite')),
+            'database' => env('DB_DATABASE', env('APP_ENV') === 'production' ? storage_path('app/database.sqlite') : database_path('database.sqlite')),
             'prefix' => '',
             'foreign_key_constraints' => env('DB_FOREIGN_KEYS', true),
+            'options' => env('APP_ENV') === 'production' && extension_loaded('pdo_sqlite')
+                ? [(PHP_VERSION_ID >= 80500 ? Sqlite::ATTR_OPEN_FLAGS : PDO::SQLITE_ATTR_OPEN_FLAGS) => (PHP_VERSION_ID >= 80500 ? Sqlite::OPEN_READWRITE : PDO::SQLITE_OPEN_READWRITE)] : [],
             'busy_timeout' => null,
             'journal_mode' => null,
             'synchronous' => null,

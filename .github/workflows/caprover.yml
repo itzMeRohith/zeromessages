@@ -8,6 +8,28 @@ on:
 jobs:
   container:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: zeromsg_ci
+          MYSQL_USER: synthetic
+          MYSQL_PASSWORD: synthetic-password
+          MYSQL_ROOT_PASSWORD: synthetic-root-password
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -psynthetic-root-password"
+          --health-interval=10s --health-timeout=5s --health-retries=15
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: zeromsg_ci
+          POSTGRES_USER: synthetic
+          POSTGRES_PASSWORD: synthetic-password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd="pg_isready -U synthetic -d zeromsg_ci"
+          --health-interval=10s --health-timeout=5s --health-retries=15
     steps:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -17,36 +39,13 @@ jobs:
       - name: Build deployment image
         run: docker build --tag zeromsg:caprover .
 
-      - name: Check startup, services, and persistence
+      - name: Check database records, restart, replacement, backups and safe failures
         shell: bash
-        run: |
-          set -euo pipefail
-          docker volume create zeromsg-storage
-          app_key="base64:$(openssl rand -base64 32)"
-          start_app() {
-            docker run -d --name zeromsg -p 8080:80 \
-              -e APP_KEY="$app_key" -e APP_URL=https://example.com \
-              -e DB_CONNECTION=sqlite -e RUN_MIGRATIONS=true \
-              -v zeromsg-storage:/var/www/html/storage zeromsg:caprover
-            for attempt in $(seq 1 60); do
-              if curl --fail --silent http://localhost:8080/up; then
-                return 0
-              fi
-              sleep 2
-            done
-            docker logs zeromsg
-            return 1
-          }
-          start_app
-          curl --fail --silent http://localhost:8080/ > /dev/null
-          docker exec zeromsg sh -c 'ps aux | grep "[a]rtisan queue:work"'
-          docker exec zeromsg sh -c 'ps aux | grep "[a]rtisan schedule:work"'
-          docker exec zeromsg test -s public/build/manifest.json
-          docker exec zeromsg test -s storage/app/database.sqlite
-          docker exec zeromsg sh -c 'echo persistent > storage/app/persistence-check'
-          docker rm -f zeromsg
-          start_app
-          docker exec zeromsg grep -q persistent storage/app/persistence-check
+        run: bash .github/persistence-smoke.sh
+
+      - name: Verify external MySQL and PostgreSQL startup without SQLite fallback
+        shell: bash
+        run: bash .github/external-database-smoke.sh
 
       - name: Container logs
         if: failure()

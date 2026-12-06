@@ -7,6 +7,7 @@ use App\Http\Requests\Client\ConnectWhatsappAccountRequest;
 use App\Models\Tenant;
 use App\Models\WhatsappAccount;
 use App\Services\WhatsApp\ManualConnection;
+use App\Services\WhatsApp\TemplateSynchronizer;
 use App\Services\WhatsApp\WhatsAppCloudApi;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -113,8 +114,14 @@ class WhatsappAccountController extends Controller
             return $tenant->whatsappAccounts()->create($attributes);
         }, 3);
         $subscribed = $connection->subscribe($account);
+        $sync = app(TemplateSynchronizer::class)->sync($tenant, $account->id);
+        Inertia::flash('template_sync', $sync);
         Inertia::flash('toast', ['type' => $subscribed ? 'success' : 'warning',
             'message' => $subscribed ? 'Account connected. WABA app subscription succeeded; confirm callback settings in Meta.' : 'Account connected, but webhook subscription failed. Check Meta permissions and retry.']);
+
+        if (! $sync['success']) {
+            Inertia::flash('toast', ['type' => 'warning', 'message' => 'Account connected. Template synchronization needs attention. '.$sync['message']]);
+        }
 
         return to_route('client.whatsapp-accounts.index');
     }

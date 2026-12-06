@@ -3,6 +3,7 @@
 namespace App\Services\WhatsApp;
 
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 
@@ -155,19 +156,62 @@ class WhatsAppCloudApi
      */
     public function getTemplates(string $wabaId): array
     {
+        return $this->getPaginatedEdge("{$wabaId}/message_templates", [
+            'fields' => 'id,name,language,status,category,components,parameter_format',
+        ]);
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    public function getPaginatedEdge(string $edge, array $query = []): array
+    {
         $templates = [];
         $after = null;
+        $seen = [];
         do {
-            $response = $this->client()->get("{$wabaId}/message_templates", array_filter([
-                'fields' => 'id,name,language,category,status,components,parameter_format,rejected_reason',
-                'limit' => 100, 'after' => $after,
-            ]));
-            $templates = array_merge($templates, $response->json('data', []));
+            try {
+                $response = $this->client()->get($edge, array_filter([
+                    ...$query, 'limit' => 100, 'after' => $after,
+                ], fn ($value) => $value !== null));
+            } catch (RequestException $exception) {
+                if (isset($query['fields']) && str_contains($query['fields'], ',parameter_format')
+                    && (int) $exception->response->json('error.code') === 100
+                    && str_contains((string) $exception->response->json('error.message'), 'parameter_format')) {
+                    $query['fields'] = str_replace(',parameter_format', '', $query['fields']);
+
+                    continue;
+                }
+                throw $exception;
+            }
+            $data = $response->json('data');
+            if (! is_array($data)) {
+                throw new \RuntimeException('Meta returned an invalid collection.');
+            }
+            $templates = array_merge($templates, $data);
+            if (! $response->json('paging.next')) {
+                break;
+            }
             $next = $response->json('paging.cursors.after');
-            $after = $response->json('paging.next') && $next !== $after ? $next : null;
-        } while ($after);
+            if (! is_string($next) || $next === '' || isset($seen[$next]) || count($seen) >= 1000) {
+                throw new \RuntimeException('Meta pagination did not advance safely.');
+            }
+            $seen[$next] = true;
+            $after = $next;
+        } while (true);
 
         return $templates;
+    }
+
+    /** @return array<string, mixed> */
+    public function getWaba(string $wabaId): array
+    {
+        return $this->client()->get($wabaId, ['fields' => 'id'])->json();
+    }
+
+    /** @return array<string, mixed> */
+    public function inspectToken(string $appId, string $appSecret, string $token): array
+    {
+        return $this->client()->withToken($appId.'|'.$appSecret)
+            ->get('debug_token', ['input_token' => $token])->json('data', []);
     }
 
     /**

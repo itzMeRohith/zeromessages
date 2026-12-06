@@ -20,3 +20,16 @@ database/*.sqlite*
 tests
 .phpunit.cache
 npm-debug.log
+
+**/*.sqlite
+**/*.sqlite-*
+**/*.sqlite3
+**/*.sqlite3-*
+**/*.db
+**/*.db-*
+**/backups/**
+**/*backup*.tar*
+**/*backup*.zip
+**/*.pem
+**/*.key
+**/auth.json

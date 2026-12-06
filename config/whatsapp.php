@@ -51,6 +51,9 @@ return [
     |
     */
 
+    'template_sync_enabled' => (bool) env('WHATSAPP_TEMPLATE_SYNC_ENABLED', true),
+    'template_sync_cron' => env('WHATSAPP_TEMPLATE_SYNC_CRON', '*/15 * * * *'),
+
     'rate_limit' => [
         'messages_per_second' => (int) env('WHATSAPP_RATE_LIMIT', 80),
         'batch_size' => (int) env('WHATSAPP_BATCH_SIZE', 50),

@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Models\Campaign;
+use App\Services\WhatsApp\CrmCampaignGuard;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -26,11 +27,25 @@ class ProcessCampaign implements ShouldQueue
         public Campaign $campaign,
     ) {}
 
+    public function failed(?\Throwable $exception): void
+    {
+        if (! CrmCampaignGuard::applies($this->campaign)) {
+            return;
+        }
+        $this->campaign->recipients()->where('status', 'pending')->update([
+            'status' => 'failed', 'error_message' => 'Campaign queue dispatch failed; manual reconciliation required',
+        ]);
+        $this->campaign->update([
+            'status' => 'failed', 'failed_count' => $this->campaign->recipients()->where('status', 'failed')->count(),
+        ]);
+    }
+
     /**
      * Execute the job.
      */
     public function handle(): void
     {
+        $this->campaign->refresh();
         if ($this->campaign->status === 'paused') {
             Log::info("Campaign {$this->campaign->id} is paused, skipping");
 
@@ -50,6 +65,9 @@ class ProcessCampaign implements ShouldQueue
             ->get();
 
         if ($pendingRecipients->isEmpty()) {
+            if (CrmCampaignGuard::applies($this->campaign) && $this->campaign->recipients()->where('status', 'processing')->exists()) {
+                return;
+            }
             $this->campaign->update([
                 'status' => 'completed',
                 'completed_at' => now(),
@@ -62,8 +80,11 @@ class ProcessCampaign implements ShouldQueue
 
         foreach ($batches as $batchIndex => $batch) {
             foreach ($batch as $recipient) {
-                SendCampaignMessage::dispatch($this->campaign, $recipient)
+                $job = SendCampaignMessage::dispatch($this->campaign, $recipient)
                     ->delay(now()->addSeconds($batchIndex * $batchDelay));
+                if (CrmCampaignGuard::applies($this->campaign)) {
+                    $job->onConnection('database');
+                }
             }
         }
 

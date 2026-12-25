@@ -49,6 +49,80 @@ beforeEach(function () {
     ]);
 });
 
+test('a saved contact opens the active conversation with the most recent inbound message', function (): void {
+    $this->freezeSecond();
+    $contact = $this->tenant->contacts()->create(['name' => 'Saved customer', 'phone' => $this->chat->customer_phone]);
+    $anotherAccount = $this->account->replicate();
+    $anotherAccount->phone_number_id = 'phone-456';
+    $anotherAccount->phone_number = '+15550200';
+    $anotherAccount->save();
+    $chat = $anotherAccount->chats()->create([
+        'tenant_id' => $this->tenant->id,
+        'customer_phone' => $contact->phone,
+        'last_message_at' => now()->subHours(5),
+    ]);
+    foreach ([30, 5] as $hoursAgo) {
+        $chat->messages()->create([
+            'direction' => 'inbound',
+            'message_type' => 'text',
+            'body' => 'Hello',
+            'status' => 'delivered',
+            'sent_at' => now()->subHours($hoursAgo),
+        ]);
+    }
+
+    $url = route('client.inbox.index', ['whatsapp_account_id' => $anotherAccount->id, 'chat_id' => $chat->id]);
+    $this->actingAs($this->user)->post(route('client.inbox.open-contact', $contact))->assertRedirect($url);
+    $this->withoutVite()->get($url)->assertInertia(fn ($page) => $page
+        ->component('client/inbox/index')
+        ->where('selectedChatId', $chat->id)
+        ->where('selectedAccountId', $anotherAccount->id)
+        ->where('chats.0.customer_name', $contact->name)
+        ->where('chats.0.is_session_open', true)
+        ->where('chats.0.session_remaining', 19 * 3600)
+    );
+    $this->getJson(route('client.inbox.messages', $chat))->assertHeader('X-Session-Remaining', (string) (19 * 3600));
+});
+
+test('opening a new contact twice creates a single chat without sending a message', function (): void {
+    $contact = $this->tenant->contacts()->create(['name' => 'New customer', 'phone' => '+15551111']);
+    $this->actingAs($this->user)->post(route('client.inbox.open-contact', $contact))->assertRedirect();
+    $chat = $this->tenant->whatsappChats()->where('customer_phone', $contact->phone)->sole();
+    $this->post(route('client.inbox.open-contact', $contact))->assertRedirect(route('client.inbox.index', [
+        'whatsapp_account_id' => $this->account->id,
+        'chat_id' => $chat->id,
+    ]));
+    $this->assertDatabaseCount('whatsapp_messages', 0);
+    $this->postJson(route('client.inbox.send', $chat), ['type' => 'text', 'body' => 'Hello'])->assertForbidden();
+});
+
+test('opening a contact requires tenant ownership and an active account', function (): void {
+    $contact = $this->tenant->contacts()->create(['name' => 'Saved customer', 'phone' => '+15551111']);
+    $otherUser = User::factory()->create(['role' => 'client', 'tenant_id' => Tenant::create([
+        'name' => 'Other company', 'email' => 'other@example.com', 'status' => 'active',
+    ])->id]);
+    $this->actingAs($otherUser)->post(route('client.inbox.open-contact', $contact))->assertForbidden();
+    $this->account->update(['status' => 'disconnected']);
+    $this->actingAs($this->user)->post(route('client.inbox.open-contact', $contact))->assertSessionHasErrors('contact');
+    $this->assertDatabaseCount('whatsapp_chats', 1);
+});
+
+test('the inbox closes the text composer exactly 24 hours after the last inbound message', function (): void {
+    $this->freezeSecond();
+    $this->chat->messages()->create([
+        'direction' => 'inbound',
+        'message_type' => 'text',
+        'body' => 'Hello',
+        'status' => 'delivered',
+        'sent_at' => now()->subDay(),
+    ]);
+    $this->actingAs($this->user)->withoutVite()->get(route('client.inbox.index'))->assertInertia(fn ($page) => $page
+        ->where('chats.0.is_session_open', false)
+        ->where('chats.0.session_remaining', 0)
+    );
+    $this->postJson(route('client.inbox.send', $this->chat), ['type' => 'text', 'body' => 'Hello'])->assertForbidden();
+});
+
 test('inbox blocks text message if no inbound message exists (session closed)', function () {
     $response = $this->actingAs($this->user)
         ->postJson(route('client.inbox.send', $this->chat), [

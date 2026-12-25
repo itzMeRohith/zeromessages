@@ -5,6 +5,7 @@ import {
     Download,
     Upload,
     Edit2,
+    MessageSquare,
     Trash2,
     Search,
     Tag,
@@ -31,6 +32,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { openContact } from '@/routes/client/inbox';
 
 interface Group {
     id: number;
@@ -473,6 +475,24 @@ export default function ContactsIndex({
             className: 'text-right',
             cell: (row) => (
                 <div className="flex justify-end gap-1">
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-primary"
+                        onClick={() =>
+                            router.post(
+                                openContact(row.id),
+                                {},
+                                {
+                                    onError: (errors) =>
+                                        toast.error(errors.contact),
+                                },
+                            )
+                        }
+                    >
+                        <MessageSquare className="h-4 w-4" />
+                        Send Message
+                    </Button>
                     <Button
                         size="sm"
                         variant="ghost"

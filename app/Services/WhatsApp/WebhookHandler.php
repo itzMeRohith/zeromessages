@@ -3,14 +3,17 @@
 namespace App\Services\WhatsApp;
 
 use App\Jobs\SendOutgoingWebhook;
+use App\Models\Campaign;
 use App\Models\CampaignRecipient;
 use App\Models\Contact;
+use App\Models\MarketingConsent;
 use App\Models\SystemNotification;
 use App\Models\Tenant;
 use App\Models\WhatsappAccount;
 use App\Models\WhatsappChat;
 use App\Models\WhatsappMessage;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -187,6 +190,10 @@ class WebhookHandler
                 $body = "[Unsupported Message: {$type}]";
             }
 
+            if (in_array(strtolower(trim($body)), ['stop', 'unsubscribe', 'cancel', 'end', 'quit'], true)) {
+                MarketingConsent::suppress($tenant->id, $customerPhone);
+            }
+
             $chat->messages()->updateOrCreate(
                 ['meta_message_id' => $msgId],
                 [
@@ -259,6 +266,9 @@ class WebhookHandler
 
             if ($recipient) {
                 $this->updateRecipientStatus($recipient, $statusValue, $timestamp);
+                if ($statusValue === 'failed' && ! empty($status['errors'])) {
+                    $recipient->update(['error_message' => substr(json_encode($status['errors']), 0, 2000)]);
+                }
             }
 
             // Update inbox/chat message status (covers inbox, API, and automation messages)
@@ -283,8 +293,21 @@ class WebhookHandler
     /**
      * Update a campaign recipient's status based on the webhook event.
      */
-    protected function updateRecipientStatus(CampaignRecipient $recipient, string $status, ?string $timestamp): void
+    protected function updateRecipientStatus(CampaignRecipient $recipient, string $status, ?string $timestamp, bool $locked = false): void
     {
+        if (! $locked && CrmCampaignGuard::applies($recipient->campaign)) {
+            DB::transaction(function () use ($recipient, $status, $timestamp): void {
+                Campaign::query()->whereKey($recipient->campaign_id)->lockForUpdate()->firstOrFail();
+                $current = CampaignRecipient::query()->whereKey($recipient->id)->lockForUpdate()->firstOrFail();
+                $this->updateRecipientStatus($current, $status, $timestamp, true);
+            }, 3);
+
+            return;
+        }
+        $rank = ['pending' => 0, 'processing' => 1, 'sent' => 2, 'failed' => 2, 'delivered' => 3, 'read' => 4];
+        if (CrmCampaignGuard::applies($recipient->campaign) && (! isset($rank[$status]) || ($rank[$status] < ($rank[$recipient->status] ?? 0)))) {
+            return;
+        }
         $dateTime = $timestamp ? now()->setTimestamp((int) $timestamp) : now();
 
         match ($status) {

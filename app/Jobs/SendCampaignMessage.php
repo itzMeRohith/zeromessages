@@ -5,12 +5,14 @@ namespace App\Jobs;
 use App\Models\Campaign;
 use App\Models\CampaignRecipient;
 use App\Models\SystemNotification;
+use App\Services\WhatsApp\CrmCampaignGuard;
 use App\Services\WhatsApp\WhatsAppCloudApi;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Http\Client\Response;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
 
@@ -34,15 +36,63 @@ class SendCampaignMessage implements ShouldQueue
     public function __construct(
         public Campaign $campaign,
         public CampaignRecipient $recipient,
-    ) {}
+    ) {
+        if (CrmCampaignGuard::applies($campaign)) {
+            $this->tries = 0;
+        }
+    }
+
+    public function middleware(): array
+    {
+        return CrmCampaignGuard::applies($this->campaign)
+            ? [(new WithoutOverlapping('crm-recipient:'.$this->recipient->id))->shared()->releaseAfter(5)->expireAfter(180)]
+            : [];
+    }
+
+    public function retryUntil(): ?\DateTimeInterface
+    {
+        return CrmCampaignGuard::applies($this->campaign) ? $this->campaign->created_at->copy()->addDay() : null;
+    }
 
     /**
      * Execute the job.
      */
     public function handle(WhatsAppCloudApi $whatsAppApi): void
     {
+        $isCrm = CrmCampaignGuard::applies($this->campaign);
+        if ($isCrm) {
+            $this->campaign->refresh();
+            $this->recipient->refresh();
+            if ($this->recipient->status === 'processing') {
+                $this->recipient->update(['status' => 'failed', 'error_message' => 'Previous worker result unknown; reconcile before resending']);
+                $this->campaign->increment('failed_count');
+                $this->checkCampaignCompletion();
+
+                return;
+            }
+            if ($this->campaign->status === 'paused' || $this->recipient->status !== 'pending') {
+                return;
+            }
+            if (! CrmCampaignGuard::rateAllowed($this->campaign)) {
+                $this->release(1);
+
+                return;
+            }
+            $claimed = CampaignRecipient::query()->whereKey($this->recipient->id)->where('status', 'pending')->update(['status' => 'processing']);
+            if (! $claimed) {
+                return;
+            }
+            $this->recipient->refresh();
+            if (! CrmCampaignGuard::eligible($this->campaign, $this->recipient)) {
+                $this->recipient->update(['status' => 'failed', 'error_message' => 'Consent, suppression, account or template eligibility changed before dispatch']);
+                $this->campaign->increment('failed_count');
+                $this->checkCampaignCompletion();
+
+                return;
+            }
+        }
         // Skip if campaign is paused or recipient already processed
-        if ($this->campaign->status === 'paused' || $this->recipient->status !== 'pending') {
+        if (! $isCrm && ($this->campaign->status === 'paused' || $this->recipient->status !== 'pending')) {
             return;
         }
 
@@ -64,6 +114,9 @@ class SendCampaignMessage implements ShouldQueue
                 : $this->sendTemplateMessage($whatsAppApi, $account->phone_number_id);
 
             $messageId = $response->json('messages.0.id');
+            if ($isCrm && (! $response->successful() || ! is_string($messageId) || $messageId === '')) {
+                throw new \RuntimeException('Meta acceptance missing');
+            }
 
             $this->recipient->update([
                 'status' => 'sent',
@@ -98,6 +151,19 @@ class SendCampaignMessage implements ShouldQueue
     /**
      * Send a templated WhatsApp campaign message.
      */
+    public function failed(?\Throwable $exception): void
+    {
+        if (! CrmCampaignGuard::applies($this->campaign)) {
+            return;
+        }
+        $changed = CampaignRecipient::query()->whereKey($this->recipient->id)->whereIn('status', ['pending', 'processing'])
+            ->update(['status' => 'failed', 'error_message' => 'Queue delivery failed or result unknown; manual reconciliation required']);
+        if ($changed) {
+            $this->campaign->increment('failed_count');
+            $this->checkCampaignCompletion();
+        }
+    }
+
     protected function sendTemplateMessage(WhatsAppCloudApi $whatsAppApi, string $phoneNumberId): Response
     {
         $template = $this->campaign->messageTemplate;
@@ -136,7 +202,10 @@ class SendCampaignMessage implements ShouldQueue
             return;
         }
 
-        if ($campaign->hasProcessedAllRecipients()) {
+        $hasPending = CrmCampaignGuard::applies($campaign)
+            ? $campaign->recipients()->whereIn('status', ['pending', 'processing'])->exists()
+            : ! $campaign->hasProcessedAllRecipients();
+        if (! $hasPending) {
             $campaign->update([
                 'status' => 'completed',
                 'completed_at' => now(),

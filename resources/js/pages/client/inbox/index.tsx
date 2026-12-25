@@ -19,6 +19,7 @@ import * as React from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { index, messages as chatMessages, send } from '@/routes/client/inbox';
 
 interface Account {
     id: number;
@@ -57,6 +58,7 @@ interface InboxProps {
     accounts: Account[];
     chats: Chat[];
     selectedAccountId: number;
+    selectedChatId: number | null;
     templates: MessageTemplate[];
 }
 
@@ -191,9 +193,16 @@ export default function InboxIndex({
     accounts,
     chats,
     selectedAccountId,
+    selectedChatId,
     templates = [],
 }: InboxProps) {
-    const [selectedChat, setSelectedChat] = React.useState<Chat | null>(null);
+    const [selectedChat, setSelectedChat] = React.useState<Chat | null>(
+        () => chats.find((chat) => chat.id === selectedChatId) ?? null,
+    );
+    const [sessionRemaining, setSessionRemaining] = React.useState(
+        selectedChat?.session_remaining ?? 0,
+    );
+    const sessionOpen = sessionRemaining > 0;
     const [messages, setMessages] = React.useState<Message[]>([]);
     const [newMessage, setNewMessage] = React.useState('');
     const [searchQuery, setSearchQuery] = React.useState('');
@@ -201,10 +210,13 @@ export default function InboxIndex({
         'all' | 'named' | 'active'
     >('all');
     const [sending, setSending] = React.useState(false);
-    const [loadingMessages, setLoadingMessages] = React.useState(false);
+    const [loadingMessages, setLoadingMessages] =
+        React.useState(!!selectedChat);
     const [showDetailPanel, setShowDetailPanel] = React.useState(true);
 
-    const [mode, setMode] = React.useState<'text' | 'template'>('text');
+    const [mode, setMode] = React.useState<'text' | 'template'>(
+        selectedChat?.is_session_open ? 'text' : 'template',
+    );
     const [selectedTemplateId, setSelectedTemplateId] = React.useState<
         number | ''
     >('');
@@ -218,7 +230,14 @@ export default function InboxIndex({
     /* eslint-enable react-hooks/purity */
 
     const handleSelectChat = (chat: Chat) => {
+        if (selectedChat?.id === chat.id) {
+            return;
+        }
+
+        setMessages([]);
+        setNewMessage('');
         setSelectedChat(chat);
+        setSessionRemaining(chat.session_remaining ?? 0);
         setMode(chat.is_session_open ? 'text' : 'template');
         setSelectedTemplateId('');
         setTemplateVars([]);
@@ -226,28 +245,48 @@ export default function InboxIndex({
     };
 
     const handleAccountChange = (accountId: number) => {
-        setSelectedChat(null);
-        setMessages([]);
-        router.visit(`/dashboard/inbox?whatsapp_account_id=${accountId}`, {
-            preserveState: true,
+        router.visit(index({ query: { whatsapp_account_id: accountId } }), {
             replace: true,
         });
     };
 
-    const fetchMessages = React.useCallback(async (chatId: number) => {
-        try {
-            const res = await fetch(
-                `/dashboard/inbox/chats/${chatId}/messages`,
-            );
+    const fetchMessages = React.useCallback(
+        async (chatId: number, signal: AbortSignal) => {
+            try {
+                const res = await fetch(chatMessages.url(chatId), { signal });
 
-            if (res.ok) {
+                if (!res.ok) {
+                    return;
+                }
+
                 const data = await res.json();
+
+                if (signal.aborted) {
+                    return;
+                }
+
                 setMessages(data);
+                const remaining = Number(res.headers.get('X-Session-Remaining'));
+
+                if (remaining > 0 && !sessionOpen) {
+                    setMode('text');
+                } else if (remaining <= 0) {
+                    setMode('template');
+                }
+
+                setSessionRemaining(remaining);
+            } catch {
+                if (!signal.aborted) {
+                    toast.error('An error occurred. Please try again.');
+                }
+            } finally {
+                if (!signal.aborted) {
+                    setLoadingMessages(false);
+                }
             }
-        } catch {
-            toast.error('An error occurred. Please try again.');
-        }
-    }, []);
+        },
+        [sessionOpen],
+    );
 
     // Load messages when selectedChat changes
     React.useEffect(() => {
@@ -255,15 +294,20 @@ export default function InboxIndex({
             return;
         }
 
+        const controller = new AbortController();
+        // The fetch updates state asynchronously after the response arrives.
         // eslint-disable-next-line react-hooks/set-state-in-effect
-        fetchMessages(selectedChat.id).then(() => setLoadingMessages(false));
+        fetchMessages(selectedChat.id, controller.signal);
 
         // Poll for new messages every 5 seconds
         const interval = setInterval(() => {
-            fetchMessages(selectedChat.id);
+            fetchMessages(selectedChat.id, controller.signal);
         }, 5000);
 
-        return () => clearInterval(interval);
+        return () => {
+            controller.abort();
+            clearInterval(interval);
+        };
     }, [selectedChat, fetchMessages]);
 
     const handleSendMessage = async (e: React.FormEvent) => {
@@ -295,22 +339,18 @@ export default function InboxIndex({
                           variables: templateVars,
                       };
 
-            const res = await fetch(
-                `/dashboard/inbox/chats/${selectedChat.id}/send`,
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-CSRF-TOKEN':
-                            (
-                                document.querySelector(
-                                    'meta[name="csrf-token"]',
-                                ) as any
-                            )?.content || '',
-                    },
-                    body: JSON.stringify(payload),
+            const res = await fetch(send.url(selectedChat.id), {
+                method: 'POST',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN':
+                        document.querySelector<HTMLMetaElement>(
+                            'meta[name="csrf-token"]',
+                        )?.content || '',
                 },
-            );
+                body: JSON.stringify(payload),
+            });
 
             if (res.ok) {
                 const msg = await res.json();
@@ -484,6 +524,7 @@ export default function InboxIndex({
                                     <button
                                         key={chat.id}
                                         onClick={() => handleSelectChat(chat)}
+                                        disabled={sending}
                                         className={`flex w-full items-start gap-3 border-l-4 p-4 text-left transition-all duration-200 ${
                                             isSelected
                                                 ? 'border-l-primary bg-primary/5 dark:bg-primary/10'
@@ -559,12 +600,12 @@ export default function InboxIndex({
                                             <span className="font-mono text-[10px] text-muted-foreground">
                                                 {selectedChat.customer_phone}
                                             </span>
-                                            {selectedChat.is_session_open ? (
+                                            {sessionOpen ? (
                                                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-bold text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
                                                     <Clock className="h-2.5 w-2.5" />
                                                     <span>
                                                         {formatSessionTime(
-                                                            selectedChat.session_remaining,
+                                                            sessionRemaining,
                                                         )}
                                                     </span>
                                                 </span>
@@ -674,7 +715,7 @@ export default function InboxIndex({
                                 className="flex flex-col gap-2 border-t bg-background p-4"
                             >
                                 {/* Warning Alert if session is closed */}
-                                {!selectedChat.is_session_open && (
+                                {!sessionOpen && (
                                     <div className="mx-1 mb-2 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 p-3 dark:border-amber-900/50 dark:bg-amber-950/20">
                                         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
                                         <div className="flex-1 text-left text-[11px] leading-normal text-amber-800 dark:text-amber-300">
@@ -690,7 +731,7 @@ export default function InboxIndex({
                                 )}
 
                                 {/* Mode selector buttons if session is open */}
-                                {selectedChat.is_session_open && (
+                                {sessionOpen && (
                                     <div className="mb-2 flex gap-2 border-b px-1 pb-2 select-none">
                                         <button
                                             type="button"
@@ -1014,8 +1055,8 @@ export default function InboxIndex({
                                     </div>
                                     <div className="flex justify-between">
                                         <span>Session window:</span>
-                                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                                            Open (24h)
+                                        <span className="font-semibold text-foreground">
+                                            {sessionOpen ? 'Open (24h)' : 'Closed'}
                                         </span>
                                     </div>
                                 </div>

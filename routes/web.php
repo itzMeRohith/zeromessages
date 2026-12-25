@@ -56,6 +56,7 @@ Route::middleware(['auth', 'verified', 'client'])
 
             // Inbox
             Route::get('inbox', [InboxController::class, 'index'])->name('inbox.index');
+            Route::post('inbox/contacts/{contact}', [InboxController::class, 'openContact'])->name('inbox.open-contact');
             Route::get('inbox/chats/{chat}/messages', [InboxController::class, 'messages'])->name('inbox.messages');
             Route::post('inbox/chats/{chat}/send', [InboxController::class, 'sendMessage'])->name('inbox.send');
 

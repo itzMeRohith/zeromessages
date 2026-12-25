@@ -6,8 +6,10 @@ use App\Http\Controllers\Controller;
 use App\Models\Contact;
 use App\Models\MessageTemplate;
 use App\Models\WhatsappChat;
+use App\Models\WhatsappMessage;
 use App\Services\WhatsApp\WhatsAppCloudApi;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Inertia\Inertia;
@@ -15,6 +17,35 @@ use Inertia\Response;
 
 class InboxController extends Controller
 {
+    public function openContact(Request $request, Contact $contact): RedirectResponse
+    {
+        $tenant = $request->user()->tenant;
+        abort_unless($contact->tenant_id === $tenant->id, 403);
+
+        $accountIds = $tenant->whatsappAccounts()->where('status', 'active')->orderBy('id')->pluck('id');
+        if ($accountIds->isEmpty()) {
+            return back()->withErrors(['contact' => __('Connect an active WhatsApp account before messaging a customer.')]);
+        }
+
+        $chat = $tenant->whatsappChats()
+            ->where('customer_phone', $contact->phone)
+            ->whereIn('whatsapp_account_id', $accountIds)
+            ->withMax(['messages as last_inbound_at' => fn ($query) => $query->where('direction', 'inbound')], 'sent_at')
+            ->orderByDesc('last_inbound_at')
+            ->orderByDesc('last_message_at')
+            ->first();
+
+        $chat ??= $tenant->whatsappChats()->firstOrCreate([
+            'whatsapp_account_id' => $accountIds->first(),
+            'customer_phone' => $contact->phone,
+        ], ['customer_name' => $contact->name]);
+
+        return to_route('client.inbox.index', [
+            'whatsapp_account_id' => $chat->whatsapp_account_id,
+            'chat_id' => $chat->id,
+        ]);
+    }
+
     /**
      * Display the inbox.
      */
@@ -31,9 +62,9 @@ class InboxController extends Controller
                 'display_name' => $acc->display_name,
             ]);
 
-        $selectedAccountId = $request->query('whatsapp_account_id');
-        if (! $selectedAccountId && $accounts->isNotEmpty()) {
-            $selectedAccountId = $accounts->first()['id'];
+        $selectedAccountId = $request->integer('whatsapp_account_id');
+        if (! $accounts->contains('id', $selectedAccountId)) {
+            $selectedAccountId = $accounts->first()['id'] ?? 0;
         }
 
         $chats = [];
@@ -47,18 +78,7 @@ class InboxController extends Controller
                         ->where('phone', $chat->customer_phone)
                         ->first();
 
-                    // Calculate remaining session time (in seconds) based on the last inbound message
-                    $lastInbound = $chat->messages()
-                        ->where('direction', 'inbound')
-                        ->latest('sent_at')
-                        ->first();
-
-                    $sessionRemaining = null;
-                    if ($lastInbound) {
-                        $sentAt = $lastInbound->sent_at ?? $lastInbound->created_at;
-                        $diffSeconds = 86400 - now()->diffInSeconds($sentAt);
-                        $sessionRemaining = $diffSeconds > 0 ? $diffSeconds : 0;
-                    }
+                    $sessionRemaining = $this->sessionRemaining($this->lastInbound($chat));
 
                     return [
                         'id' => $chat->id,
@@ -66,7 +86,7 @@ class InboxController extends Controller
                         'customer_name' => $contact ? $contact->name : $chat->customer_name,
                         'last_message_at' => $chat->last_message_at?->toIso8601String(),
                         'session_remaining' => $sessionRemaining,
-                        'is_session_open' => $sessionRemaining > 0 && $sessionRemaining !== null,
+                        'is_session_open' => $sessionRemaining > 0,
                     ];
                 });
         }
@@ -87,6 +107,7 @@ class InboxController extends Controller
             'accounts' => $accounts,
             'chats' => $chats,
             'selectedAccountId' => (int) $selectedAccountId,
+            'selectedChatId' => $request->integer('chat_id') ?: null,
             'templates' => $templates,
         ]);
     }
@@ -104,7 +125,10 @@ class InboxController extends Controller
             ->orderBy('created_at', 'asc')
             ->get();
 
-        return response()->json($messages);
+        $lastInbound = $messages->where('direction', 'inbound')->sortByDesc('sent_at')->first();
+
+        return response()->json($messages)
+            ->header('X-Session-Remaining', (string) ($this->sessionRemaining($lastInbound) ?? 0));
     }
 
     /**
@@ -112,42 +136,33 @@ class InboxController extends Controller
      */
     public function sendMessage(Request $request, WhatsappChat $chat, WhatsAppCloudApi $whatsAppApi): JsonResponse
     {
+        $request->merge(['type' => $request->input('type') ?? 'text']);
         $validated = $request->validate([
-            'type' => ['nullable', 'string', 'in:text,template'],
+            'type' => ['required', 'string', 'in:text,template'],
             'body' => ['required_if:type,text', 'nullable', 'string'],
             'template_id' => ['required_if:type,template', 'nullable', 'integer'],
             'variables' => ['nullable', 'array'],
         ]);
 
-        $type = $validated['type'] ?? 'text';
+        $type = $validated['type'];
 
         if ($chat->tenant_id !== $request->user()->tenant_id) {
             return response()->json(['error' => 'Forbidden'], 403);
         }
 
         $account = $chat->whatsappAccount;
+        if (! $account->isActive() || $account->tenant_id !== $chat->tenant_id) {
+            return response()->json(['error' => __('The WhatsApp account is inactive.')], 403);
+        }
         if ($account->access_token) {
             $whatsAppApi->withToken($account->access_token);
         }
 
         // Validate 24-hour window on server side for free-text messages
-        if ($type === 'text') {
-            $lastInbound = $chat->messages()
-                ->where('direction', 'inbound')
-                ->latest('sent_at')
-                ->first();
-
-            $isSessionOpen = false;
-            if ($lastInbound) {
-                $sentAt = $lastInbound->sent_at ?? $lastInbound->created_at;
-                $isSessionOpen = $sentAt->diffInHours(now()) < 24;
-            }
-
-            if (! $isSessionOpen) {
-                return response()->json([
-                    'error' => __('The 24-hour free-text session window is closed. Please send a template message instead.'),
-                ], 403);
-            }
+        if ($type === 'text' && ! $this->sessionRemaining($this->lastInbound($chat))) {
+            return response()->json([
+                'error' => __('The 24-hour free-text session window is closed. Please send a template message instead.'),
+            ], 403);
         }
 
         try {
@@ -165,6 +180,8 @@ class InboxController extends Controller
                 ]);
             } else {
                 $template = MessageTemplate::where('tenant_id', $request->user()->tenant_id)
+                    ->where('whatsapp_account_id', $chat->whatsapp_account_id)
+                    ->where('status', 'approved')
                     ->where('id', $validated['template_id'])
                     ->firstOrFail();
 
@@ -206,5 +223,24 @@ class InboxController extends Controller
 
             return response()->json(['error' => 'Meta message request failed'], 422);
         }
+    }
+
+    private function lastInbound(WhatsappChat $chat): ?WhatsappMessage
+    {
+        return $chat->messages()
+            ->where('direction', 'inbound')
+            ->reorder('sent_at', 'desc')
+            ->first();
+    }
+
+    private function sessionRemaining(?WhatsappMessage $lastInbound): ?int
+    {
+        if (! $lastInbound) {
+            return null;
+        }
+
+        $sentAt = $lastInbound->sent_at ?? $lastInbound->created_at;
+
+        return max(0, (int) ceil(now()->diffInSeconds($sentAt->copy()->addHours(24))));
     }
 }

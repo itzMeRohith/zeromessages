@@ -14,5 +14,6 @@
   "2026_05_27_181108_create_system_notifications_table": "c77d2dea9ce9890a4f17e143ba2dbcb0a5e427a385832ba0287e3c77897d6cb9",
   "2026_12_05_040543_secure_whatsapp_credentials": "14aef732cdd5c5d61d826ef791d2188720b2f1b493eae08f54b19fada2d1e1b3",
   "2026_12_05_040544_encrypt_existing_whatsapp_credentials": "fbab850489cf7d5fb18addc7f0e9276e7ac9c3fbe19426fdbc825144664190fb",
-  "2026_12_06_064639_add_template_identity_unique_index": "9ccd9882a9ddca27544ebfc14374e0a96f6245432873bef369ba7671ed0cb6c1"
+  "2026_12_06_064639_add_template_identity_unique_index": "9ccd9882a9ddca27544ebfc14374e0a96f6245432873bef369ba7671ed0cb6c1",
+  "2026_12_07_000001_create_crm_marketing_integration": "195a77f63a2c37687484e48466e48e659bf02fb6402c782d9fa20f486a646742"
 }

@@ -181,11 +181,14 @@ class WebhookHandler
                 $chat->update(['customer_name' => $customerName]);
             }
 
-            $body = '';
+            $media = MessageMedia::isMediaType($type) ? ($msg[$type] ?? []) : [];
+            $mediaId = $media['id'] ?? null;
             if ($type === 'text') {
                 $body = $msg['text']['body'] ?? '';
             } elseif ($type === 'button') {
                 $body = $msg['button']['text'] ?? '';
+            } elseif (is_string($mediaId) && $mediaId !== '') {
+                $body = $media['caption'] ?? '';
             } else {
                 $body = "[Unsupported Message: {$type}]";
             }
@@ -200,6 +203,8 @@ class WebhookHandler
                     'direction' => 'inbound',
                     'message_type' => $type,
                     'body' => $body,
+                    'media_id' => is_string($mediaId) && $mediaId !== '' ? $mediaId : null,
+                    'media_filename' => is_string($media['filename'] ?? null) ? MessageMedia::filename($media['filename']) : null,
                     'sent_at' => $timestamp ? now()->setTimestamp((int) $timestamp) : now(),
                     'status' => 'delivered',
                 ]

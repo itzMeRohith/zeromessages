@@ -319,9 +319,9 @@ export default function CampaignCreate({
                     </p>
                 </div>
 
-                <div className="grid items-start gap-6 lg:grid-cols-5">
+                <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-5 lg:gap-6">
                     {/* Setup Form */}
-                    <Card className="lg:col-span-3">
+                    <Card className="min-w-0 lg:col-span-3">
                         <CardHeader>
                             <div className="flex items-center gap-2">
                                 <Megaphone className="h-5 w-5 text-emerald-600" />
@@ -357,7 +357,7 @@ export default function CampaignCreate({
                                 </div>
 
                                 <div className="space-y-4 border-t pt-4">
-                                    <div className="flex items-center justify-between">
+                                    <div className="flex flex-wrap items-center justify-between gap-1">
                                         <h3 className="text-sm font-semibold">
                                             Message Type
                                         </h3>
@@ -733,7 +733,7 @@ export default function CampaignCreate({
                                     </div>
                                 </div>
 
-                                <div className="flex justify-end gap-2 border-t pt-4">
+                                <div className="flex flex-wrap justify-end gap-2 border-t pt-4">
                                     <Button variant="outline" asChild>
                                         <Link href="/dashboard/campaigns">
                                             Cancel
@@ -762,7 +762,7 @@ export default function CampaignCreate({
                     </Card>
 
                     {/* Preview Sticky Bubble */}
-                    <div className="lg:sticky lg:top-6 lg:col-span-2">
+                    <div className="min-w-0 lg:sticky lg:top-6 lg:col-span-2">
                         <Card>
                             <CardHeader>
                                 <CardTitle>Recipient Message Mockup</CardTitle>

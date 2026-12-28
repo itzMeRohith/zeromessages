@@ -170,7 +170,7 @@ export default function CampaignShow({
                 {/* Profile Title with Actions */}
                 <div className="flex flex-col gap-4 border-b pb-6 sm:flex-row sm:items-center sm:justify-between">
                     <div className="text-left">
-                        <div className="flex items-center gap-2">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
                             <h1 className="text-2xl font-bold tracking-tight">
                                 {campaign.name}
                             </h1>
@@ -202,7 +202,7 @@ export default function CampaignShow({
                         )}
                     </div>
 
-                    <div className="flex items-center gap-2 self-start sm:self-auto">
+                    <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
                         <Button
                             onClick={handleRefresh}
                             disabled={refreshing}
@@ -276,7 +276,7 @@ export default function CampaignShow({
                             value={campaign.sent_count}
                             max={campaign.total_recipients}
                         />
-                        <div className="flex justify-between text-xs text-muted-foreground">
+                        <div className="flex flex-wrap justify-between gap-1 text-xs text-muted-foreground">
                             <span>
                                 Sent {campaign.sent_count} of{' '}
                                 {campaign.total_recipients} recipients

@@ -2722,8 +2722,8 @@ export function FlowBuilder({ groups, flow }: FlowBuilderProps) {
                 )}
             </aside>
 
-            <main className="relative min-h-0">
-                <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 border-b bg-white/70 px-3 py-3 backdrop-blur sm:px-5 dark:bg-zinc-950/70">
+            <main className="relative min-h-0 min-w-0">
+                <div className="absolute inset-x-0 top-0 z-20 flex flex-col gap-2 border-b bg-white/70 px-3 py-2 backdrop-blur sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3 dark:bg-zinc-950/70">
                     <div className="flex min-w-0 items-center gap-2">
                         {!isSidebarOpen && (
                             <button
@@ -2734,10 +2734,10 @@ export function FlowBuilder({ groups, flow }: FlowBuilderProps) {
                                 <Menu className="h-5 w-5" />
                             </button>
                         )}
-                        <div className="flex min-w-0 items-center gap-2 rounded-2xl bg-white px-4 py-2 shadow-sm dark:bg-zinc-900">
-                            <Workflow className="h-4 w-4 text-emerald-600" />
+                        <div className="flex min-w-0 flex-1 items-center gap-2 rounded-2xl bg-white px-4 py-2 shadow-sm dark:bg-zinc-900">
+                            <Workflow className="size-4 shrink-0 text-emerald-600" />
                             <input
-                                className="min-w-0 bg-transparent text-sm font-black text-zinc-700 outline-none placeholder:text-zinc-400 dark:text-zinc-200"
+                                className="w-full min-w-0 bg-transparent text-base font-bold text-zinc-700 outline-none placeholder:text-zinc-400 sm:text-sm dark:text-zinc-200"
                                 value={formData.name}
                                 onChange={(event) =>
                                     setFormDataField('name', event.target.value)
@@ -2746,7 +2746,7 @@ export function FlowBuilder({ groups, flow }: FlowBuilderProps) {
                             />
                         </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 items-center justify-end gap-2">
                         <Button
                             type="button"
                             variant="outline"
@@ -2777,7 +2777,7 @@ export function FlowBuilder({ groups, flow }: FlowBuilderProps) {
 
                 {/* Floating Node Settings Drawer (Left Side) */}
                 {selectedActionIndex !== null && selectedAction && (
-                    <div className="absolute top-20 left-4 z-30 max-h-[calc(100vh-120px)] w-[350px] animate-in overflow-y-auto rounded-2xl border border-zinc-200 bg-white/95 p-5 text-left shadow-2xl backdrop-blur duration-300 slide-in-from-left dark:border-zinc-800 dark:bg-zinc-950/95">
+                    <div className="absolute top-28 left-3 z-30 max-h-[calc(100dvh-8rem)] w-[min(350px,calc(100%-1.5rem))] animate-in overflow-y-auto overscroll-contain rounded-2xl border border-zinc-200 bg-white/95 p-4 text-left shadow-2xl backdrop-blur duration-300 slide-in-from-left sm:top-20 sm:left-4 sm:max-h-[calc(100dvh-7rem)] dark:border-zinc-800 dark:bg-zinc-950/95">
                         <div className="mb-3 flex items-center justify-between">
                             <button
                                 type="button"
@@ -2796,7 +2796,7 @@ export function FlowBuilder({ groups, flow }: FlowBuilderProps) {
 
                 {/* WhatsApp Interactive Simulator Panel */}
                 {isSimulatorOpen && (
-                    <div className="absolute bottom-4 left-4 z-30 flex h-[480px] w-[360px] animate-in flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-zinc-50 shadow-2xl duration-300 slide-in-from-bottom dark:border-zinc-800 dark:bg-zinc-900">
+                    <div className="absolute bottom-3 left-3 z-30 flex h-[min(480px,calc(100dvh-8rem))] w-[min(360px,calc(100%-1.5rem))] animate-in flex-col overflow-hidden rounded-3xl border border-zinc-200 bg-zinc-50 shadow-2xl duration-300 slide-in-from-bottom sm:bottom-4 sm:left-4 sm:h-[min(480px,calc(100dvh-6rem))] dark:border-zinc-800 dark:bg-zinc-900">
                         {/* Mock Phone Header */}
                         <div className="flex items-center justify-between bg-[#075e54] p-4 text-white">
                             <button
@@ -2888,7 +2888,7 @@ export function FlowBuilder({ groups, flow }: FlowBuilderProps) {
                 )}
 
                 <ReactFlow
-                    className="h-full w-full pt-16"
+                    className="h-full w-full pt-28 sm:pt-16"
                     edges={edges}
                     fitView
                     maxZoom={1.3}

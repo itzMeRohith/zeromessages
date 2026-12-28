@@ -3,6 +3,7 @@
 use App\Jobs\SendCampaignMessage;
 use App\Models\Campaign;
 use App\Models\CampaignRecipient;
+use App\Models\MessageTemplate;
 use App\Models\SystemNotification;
 use App\Models\Tenant;
 use App\Models\User;
@@ -12,6 +13,9 @@ use App\Services\WhatsApp\WebhookHandler;
 use App\Services\WhatsApp\WhatsAppCloudApi;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Http;
 
 uses(RefreshDatabase::class);
 
@@ -167,6 +171,181 @@ test('inbox allows text message if inbound message is within 24 hours (session o
         'body' => 'Hello there',
         'meta_message_id' => 'wamid-outbound',
     ]);
+});
+
+test('the inbox uploads and sends an attachment under the business account', function (): void {
+    $this->account->update(['access_token' => 'inbox-token']);
+    $this->chat->messages()->create([
+        'direction' => 'inbound',
+        'body' => 'Could you send my invoice?',
+        'sent_at' => now()->subHour(),
+    ]);
+    Http::preventStrayRequests();
+    Http::fake([
+        '*/phone-123/media' => Http::response(['id' => '987654']),
+        '*/phone-123/messages' => Http::response(['messages' => [['id' => 'wamid-attachment']]]),
+    ]);
+
+    $this->actingAs($this->user)->post(route('client.inbox.send', $this->chat), [
+        'type' => 'media',
+        'body' => 'Here is your invoice.',
+        'attachment' => UploadedFile::fake()->createWithContent('invoice.pdf', '%PDF-1.7 sample invoice'),
+    ], ['Accept' => 'application/json'])
+        ->assertOk()
+        ->assertJsonPath('message_type', 'document')
+        ->assertJsonPath('has_media', true)
+        ->assertJsonPath('media_filename', 'invoice.pdf')
+        ->assertJsonMissingPath('media_id');
+
+    Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/media')
+        && $request->hasHeader('Authorization', 'Bearer inbox-token')
+        && $request->hasFile('file', null, 'invoice.pdf')
+        && collect($request->data())->contains(
+            fn (array $part): bool => $part['name'] === 'type' && $part['contents'] === 'application/pdf',
+        ));
+    Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/messages')
+        && $request['to'] === $this->chat->customer_phone
+        && $request['type'] === 'document'
+        && $request['document'] === [
+            'id' => '987654',
+            'filename' => 'invoice.pdf',
+            'caption' => 'Here is your invoice.',
+        ]);
+    $this->assertDatabaseHas('whatsapp_messages', [
+        'whatsapp_chat_id' => $this->chat->id,
+        'direction' => 'outbound',
+        'media_id' => '987654',
+        'meta_message_id' => 'wamid-attachment',
+    ]);
+});
+
+test('the inbox blocks attachments outside the reply window or with an unsupported type', function (): void {
+    Http::preventStrayRequests();
+    Http::fake();
+    $url = route('client.inbox.send', $this->chat);
+    $headers = ['Accept' => 'application/json'];
+
+    $this->actingAs($this->user)->post($url, [
+        'type' => 'media',
+        'attachment' => UploadedFile::fake()->create('photo.png', 10),
+    ], $headers)->assertForbidden();
+
+    $this->chat->messages()->create([
+        'direction' => 'inbound',
+        'body' => 'Hi',
+        'sent_at' => now(),
+    ]);
+    $this->post($url, [
+        'type' => 'media',
+        'attachment' => UploadedFile::fake()->create('page.html', 10),
+    ], $headers)->assertUnprocessable()->assertJsonValidationErrors('attachment');
+    $this->post($url, [
+        'type' => 'media',
+        'attachment' => UploadedFile::fake()->create('photo.png', 5121),
+    ], $headers)->assertUnprocessable()->assertJsonValidationErrors('attachment');
+    Http::assertNothingSent();
+});
+
+test('the inbox reports a failed Meta send without adding a sent message', function (): void {
+    $this->chat->messages()->create([
+        'direction' => 'inbound',
+        'body' => 'Hi',
+        'sent_at' => now(),
+    ]);
+    Http::preventStrayRequests();
+    Http::fake([
+        '*/phone-123/media' => Http::response(['id' => '987654']),
+        '*/phone-123/messages' => Http::response(['error' => ['message' => 'Request failed']], 400),
+    ]);
+
+    $this->actingAs($this->user)->post(route('client.inbox.send', $this->chat), [
+        'type' => 'media',
+        'attachment' => UploadedFile::fake()->create('photo.png', 10),
+    ], ['Accept' => 'application/json'])->assertUnprocessable();
+
+    expect($this->chat->messages()->where('direction', 'outbound')->exists())->toBeFalse();
+});
+
+test('approved templates can still be sent from the inbox before the customer replies', function (): void {
+    $template = MessageTemplate::factory()->create([
+        'tenant_id' => $this->tenant->id,
+        'whatsapp_account_id' => $this->account->id,
+        'name' => 'order_notification',
+        'category' => 'UTILITY',
+        'status' => 'approved',
+        'components' => [['type' => 'BODY', 'text' => 'Your order is ready.']],
+    ]);
+    Http::preventStrayRequests();
+    Http::fake(['*/phone-123/messages' => Http::response(['messages' => [['id' => 'wamid-template']]])]);
+
+    $this->actingAs($this->user)->postJson(route('client.inbox.send', $this->chat), [
+        'type' => 'template',
+        'template_id' => $template->id,
+    ])->assertOk()->assertJsonPath('body', 'Your order is ready.')->assertJsonPath('has_media', false);
+
+    Http::assertSent(fn (Request $request): bool => $request['template']['name'] === 'order_notification');
+});
+
+test('inbound media is saved in the chat and downloaded using tenant-scoped access', function (): void {
+    $this->account->update(['access_token' => 'inbox-token']);
+    (new WebhookHandler)->handle(['entry' => [['changes' => [[
+        'field' => 'messages',
+        'value' => [
+            'metadata' => ['phone_number_id' => $this->account->phone_number_id],
+            'messages' => [[
+                'from' => '15559999',
+                'id' => 'wamid-inbound-pdf',
+                'type' => 'document',
+                'timestamp' => (string) now()->timestamp,
+                'document' => ['id' => '123456', 'filename' => 'receipt.pdf', 'caption' => 'My receipt'],
+            ]],
+        ],
+    ]]]]]);
+    $message = $this->chat->messages()->sole();
+    $url = route('client.inbox.media', $message);
+
+    Http::preventStrayRequests();
+    Http::fake([
+        '*/123456?phone_number_id=phone-123' => Http::response(['url' => 'https://lookaside.fbsbx.com/whatsapp_business/attachments/?mid=123456']),
+        'https://lookaside.fbsbx.com/*' => Http::response('%PDF-1.7 receipt', 200, ['Content-Type' => 'application/pdf']),
+    ]);
+    $otherUser = User::factory()->create([
+        'role' => 'client',
+        'tenant_id' => Tenant::factory()->state([
+            'name' => 'Another company',
+            'email' => 'other-company@example.com',
+            'status' => 'active',
+        ]),
+    ]);
+    $this->actingAs($otherUser)->get($url)->assertNotFound();
+    Http::assertNothingSent();
+
+    $this->actingAs($this->user)->getJson(route('client.inbox.messages', $this->chat))
+        ->assertJsonPath('0.body', 'My receipt')
+        ->assertJsonPath('0.has_media', true)
+        ->assertJsonMissingPath('0.media_id');
+    $download = $this->get($url)
+        ->assertDownload('receipt.pdf')
+        ->assertHeader('X-Content-Type-Options', 'nosniff');
+    expect($download->streamedContent())->toBe('%PDF-1.7 receipt');
+    Http::assertSent(fn (Request $request): bool => str_starts_with($request->url(), 'https://lookaside.fbsbx.com/')
+        && $request->hasHeader('Authorization', 'Bearer inbox-token'));
+});
+
+test('the inbox never sends its Meta token to an untrusted media host', function (): void {
+    $message = $this->chat->messages()->create([
+        'direction' => 'inbound',
+        'message_type' => 'image',
+        'media_id' => '999999',
+        'sent_at' => now(),
+    ]);
+    Http::preventStrayRequests();
+    Http::fake([
+        '*/999999?phone_number_id=phone-123' => Http::response(['url' => 'https://lookaside.fbsbx.com.example.com/media']),
+    ]);
+
+    $this->actingAs($this->user)->get(route('client.inbox.media', $message))->assertNotFound();
+    Http::assertSentCount(1);
 });
 
 test('campaign completed with failures creates a system notification', function () {

@@ -13,13 +13,30 @@ import {
     Info,
     X,
     BarChart3,
+    ArrowLeft,
     Database,
+    Paperclip,
 } from 'lucide-react';
 import * as React from 'react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { index, messages as chatMessages, send } from '@/routes/client/inbox';
+import {
+    Sheet,
+    SheetContent,
+    SheetDescription,
+    SheetHeader,
+    SheetTitle,
+    SheetTrigger,
+} from '@/components/ui/sheet';
+import { Textarea } from '@/components/ui/textarea';
+import { cn } from '@/lib/utils';
+import {
+    index,
+    media as chatMedia,
+    messages as chatMessages,
+    send,
+} from '@/routes/client/inbox';
 
 interface Account {
     id: number;
@@ -40,7 +57,9 @@ interface Message {
     id: number;
     direction: 'inbound' | 'outbound';
     message_type: string;
-    body: string;
+    body: string | null;
+    has_media: boolean;
+    media_filename: string | null;
     status: string;
     sent_at: string | null;
     created_at: string;
@@ -60,6 +79,52 @@ interface InboxProps {
     selectedAccountId: number;
     selectedChatId: number | null;
     templates: MessageTemplate[];
+}
+
+const acceptedAttachments =
+    '.jpg,.jpeg,.png,.mp4,.3gp,.aac,.amr,.mp3,.m4a,.ogg,.opus,.txt,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx';
+
+function MessageAttachment({ message }: { message: Message }) {
+    const url = chatMedia.url(message.id);
+    const label = message.media_filename || message.message_type;
+
+    return (
+        <div className="mb-1 flex flex-col gap-1.5">
+            {(message.message_type === 'image' ||
+                message.message_type === 'sticker') && (
+                <img
+                    src={url}
+                    alt={label}
+                    loading="lazy"
+                    className="max-h-56 max-w-full rounded-md object-contain"
+                />
+            )}
+            {message.message_type === 'audio' && (
+                <audio
+                    controls
+                    preload="none"
+                    src={url}
+                    className="max-w-full"
+                />
+            )}
+            {message.message_type === 'video' && (
+                <video
+                    controls
+                    preload="none"
+                    src={url}
+                    className="max-h-64 max-w-full rounded-md"
+                />
+            )}
+            <a
+                href={url}
+                download={message.media_filename || true}
+                className="inline-flex items-center gap-1.5 underline"
+            >
+                <Paperclip className="size-3.5 shrink-0" />
+                <span className="wrap-anywhere">Download {label}</span>
+            </a>
+        </div>
+    );
 }
 
 // Live relative time formatter
@@ -205,6 +270,9 @@ export default function InboxIndex({
     const sessionOpen = sessionRemaining > 0;
     const [messages, setMessages] = React.useState<Message[]>([]);
     const [newMessage, setNewMessage] = React.useState('');
+    const [attachment, setAttachment] = React.useState<File | null>(null);
+    const attachmentInput = React.useRef<HTMLInputElement>(null);
+    const isAudioAttachment = attachment?.type.startsWith('audio/') ?? false;
     const [searchQuery, setSearchQuery] = React.useState('');
     const [chatFilter, setChatFilter] = React.useState<
         'all' | 'named' | 'active'
@@ -236,6 +304,7 @@ export default function InboxIndex({
 
         setMessages([]);
         setNewMessage('');
+        setAttachment(null);
         setSelectedChat(chat);
         setSessionRemaining(chat.session_remaining ?? 0);
         setMode(chat.is_session_open ? 'text' : 'template');
@@ -266,7 +335,9 @@ export default function InboxIndex({
                 }
 
                 setMessages(data);
-                const remaining = Number(res.headers.get('X-Session-Remaining'));
+                const remaining = Number(
+                    res.headers.get('X-Session-Remaining'),
+                );
 
                 if (remaining > 0 && !sessionOpen) {
                     setMode('text');
@@ -313,11 +384,11 @@ export default function InboxIndex({
     const handleSendMessage = async (e: React.FormEvent) => {
         e.preventDefault();
 
-        if (!selectedChat || sending) {
+        if (!selectedChat || sending || (mode === 'text' && !sessionOpen)) {
             return;
         }
 
-        if (mode === 'text' && !newMessage.trim()) {
+        if (mode === 'text' && !attachment && !newMessage.trim()) {
             return;
         }
 
@@ -339,29 +410,69 @@ export default function InboxIndex({
                           variables: templateVars,
                       };
 
+            let body: BodyInit = JSON.stringify(payload);
+
+            if (mode === 'text' && attachment) {
+                const formData = new FormData();
+                formData.append('type', 'media');
+                formData.append('attachment', attachment);
+
+                if (!isAudioAttachment && newMessage.trim()) {
+                    formData.append('body', newMessage);
+                }
+
+                body = formData;
+            }
+
             const res = await fetch(send.url(selectedChat.id), {
                 method: 'POST',
                 headers: {
                     Accept: 'application/json',
-                    'Content-Type': 'application/json',
+                    ...(typeof body === 'string' && {
+                        'Content-Type': 'application/json',
+                    }),
                     'X-CSRF-TOKEN':
                         document.querySelector<HTMLMetaElement>(
                             'meta[name="csrf-token"]',
                         )?.content || '',
                 },
-                body: JSON.stringify(payload),
+                body,
             });
 
             if (res.ok) {
                 const msg = await res.json();
-                setMessages((prev) => [...prev, msg]);
-                setNewMessage('');
-                setTemplateVars([]);
-                setSelectedTemplateId('');
-                toast.success('Message sent successfully!');
+                setMessages((prev) =>
+                    prev.some((message) => message.id === msg.id)
+                        ? prev
+                        : [...prev, msg],
+                );
+
+                if (mode === 'text') {
+                    if (!isAudioAttachment) {
+                        setNewMessage('');
+                    }
+
+                    setAttachment(null);
+                } else {
+                    setTemplateVars([]);
+                    setSelectedTemplateId('');
+                }
             } else {
-                const errorData = await res.json();
-                toast.error(errorData.error || 'Failed to send message.');
+                const errorData = await res.json().catch(() => null);
+
+                if (res.status === 403 && mode === 'text') {
+                    setSessionRemaining(0);
+                    setMode('template');
+                }
+
+                toast.error(
+                    errorData?.errors?.attachment?.[0] ||
+                        errorData?.errors?.body?.[0] ||
+                        errorData?.error ||
+                        (res.status === 413
+                            ? 'The attachment exceeds the server upload limit.'
+                            : 'Failed to send message.'),
+                );
             }
         } catch {
             toast.error('An error occurred. Please try again.');
@@ -402,10 +513,39 @@ export default function InboxIndex({
         return true;
     });
 
-    const chatEndRef = React.useRef<HTMLDivElement>(null);
+    const inboxRef = React.useRef<HTMLDivElement>(null);
+    const historyRef = React.useRef<HTMLDivElement>(null);
+    const latestMessageId = messages.at(-1)?.id;
+
     React.useEffect(() => {
-        chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    }, [messages]);
+        const viewport = window.visualViewport;
+        const inbox = inboxRef.current;
+
+        if (!viewport || !inbox) {
+            return;
+        }
+
+        const updateHeight = () => {
+            if (viewport.scale !== 1) {
+                return;
+            }
+
+            inbox.style.setProperty('--inbox-viewport', viewport.height + 'px');
+        };
+
+        updateHeight();
+        viewport.addEventListener('resize', updateHeight);
+
+        return () => viewport.removeEventListener('resize', updateHeight);
+    }, []);
+
+    React.useEffect(() => {
+        const history = historyRef.current;
+
+        if (history && latestMessageId !== undefined) {
+            history.scrollTop = history.scrollHeight;
+        }
+    }, [latestMessageId]);
 
     const getInitials = (name: string) => {
         return name
@@ -437,12 +577,23 @@ export default function InboxIndex({
     return (
         <>
             <Head title="WhatsApp Inbox" />
-            <div className="flex h-[calc(100vh-6.5rem)] w-full overflow-hidden rounded-xl border border-border/60 bg-card shadow-sm">
+            <div
+                ref={inboxRef}
+                className="@container flex h-[calc(var(--inbox-viewport,100dvh)-var(--app-header-height,3.5rem)-var(--inbox-bottom))] w-full overflow-hidden border-y border-border/60 bg-card [--inbox-bottom:0px] sm:rounded-xl sm:border sm:shadow-sm sm:[--inbox-bottom:1.5rem]"
+            >
                 {/* 1. Left Pane: Accounts & Conversations List */}
-                <div className="flex w-80 shrink-0 flex-col border-r bg-slate-50/40 dark:bg-zinc-950/20">
+                <div
+                    className={cn(
+                        'w-full shrink-0 flex-col bg-slate-50/40 @2xl:flex @2xl:w-64 @2xl:border-r dark:bg-zinc-950/20',
+                        selectedChat ? 'hidden' : 'flex',
+                    )}
+                >
                     {/* Account Switcher Header */}
                     <div className="flex flex-col gap-2 border-b p-4">
-                        <label className="flex items-center justify-between text-[10px] font-extrabold tracking-wider text-muted-foreground uppercase">
+                        <label
+                            htmlFor="inbox-account"
+                            className="flex items-center justify-between text-xs font-semibold text-muted-foreground"
+                        >
                             <span className="flex items-center gap-1">
                                 <Smartphone className="h-3 w-3 text-primary" />
                                 <span>WhatsApp Sender</span>
@@ -452,11 +603,12 @@ export default function InboxIndex({
                             </span>
                         </label>
                         <select
+                            id="inbox-account"
                             value={selectedAccountId}
                             onChange={(e) =>
                                 handleAccountChange(Number(e.target.value))
                             }
-                            className="w-full cursor-pointer rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold text-foreground focus:ring-1 focus:ring-primary focus:outline-none"
+                            className="h-11 w-full cursor-pointer rounded-lg border border-border bg-background px-3 text-base font-semibold text-foreground focus:ring-1 focus:ring-primary focus:outline-none @2xl:h-9 @2xl:text-sm"
                         >
                             {accounts.map((acc) => (
                                 <option key={acc.id} value={acc.id}>
@@ -468,12 +620,14 @@ export default function InboxIndex({
 
                     {/* Search Field */}
                     <div className="relative border-b p-3">
-                        <Search className="absolute top-5.5 left-6 h-3.5 w-3.5 text-muted-foreground/70" />
+                        <Search className="pointer-events-none absolute top-1/2 left-6 size-4 -translate-y-1/2 text-muted-foreground/70" />
                         <Input
-                            placeholder="Search client conversations..."
+                            type="search"
+                            aria-label="Search conversations"
+                            placeholder="Search conversations"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            className="h-9 border-border/80 bg-background pl-9 text-xs focus:border-primary"
+                            className="border-border/80 bg-background pl-9 text-base focus:border-primary @2xl:h-9 @2xl:text-sm"
                         />
                     </div>
 
@@ -481,7 +635,7 @@ export default function InboxIndex({
                     <div className="flex gap-1.5 border-b bg-slate-50/20 px-3 py-2 select-none dark:bg-zinc-950/5">
                         <button
                             onClick={() => setChatFilter('all')}
-                            className={`flex-1 rounded-md px-2 py-1.5 text-center text-[10px] font-bold transition-all ${
+                            className={`min-h-10 flex-1 rounded-md px-2 py-1.5 text-center text-xs font-semibold transition-all @2xl:min-h-8 ${
                                 chatFilter === 'all'
                                     ? 'border border-primary/20 bg-primary/10 text-primary'
                                     : 'border border-transparent text-muted-foreground hover:bg-zinc-100 dark:hover:bg-zinc-900'
@@ -491,7 +645,7 @@ export default function InboxIndex({
                         </button>
                         <button
                             onClick={() => setChatFilter('named')}
-                            className={`flex-1 rounded-md px-2 py-1.5 text-center text-[10px] font-bold transition-all ${
+                            className={`min-h-10 flex-1 rounded-md px-2 py-1.5 text-center text-xs font-semibold transition-all @2xl:min-h-8 ${
                                 chatFilter === 'named'
                                     ? 'border border-primary/20 bg-primary/10 text-primary'
                                     : 'border border-transparent text-muted-foreground hover:bg-zinc-100 dark:hover:bg-zinc-900'
@@ -501,7 +655,7 @@ export default function InboxIndex({
                         </button>
                         <button
                             onClick={() => setChatFilter('active')}
-                            className={`flex-1 rounded-md px-2 py-1.5 text-center text-[10px] font-bold transition-all ${
+                            className={`min-h-10 flex-1 rounded-md px-2 py-1.5 text-center text-xs font-semibold transition-all @2xl:min-h-8 ${
                                 chatFilter === 'active'
                                     ? 'border border-primary/20 bg-primary/10 text-primary'
                                     : 'border border-transparent text-muted-foreground hover:bg-zinc-100 dark:hover:bg-zinc-900'
@@ -512,7 +666,7 @@ export default function InboxIndex({
                     </div>
 
                     {/* Conversations List */}
-                    <div className="flex-1 divide-y divide-border/30 overflow-y-auto">
+                    <div className="min-h-0 flex-1 divide-y divide-border/30 overflow-y-auto overscroll-contain">
                         {filteredChats.length > 0 ? (
                             filteredChats.map((chat) => {
                                 const isSelected = selectedChat?.id === chat.id;
@@ -541,13 +695,13 @@ export default function InboxIndex({
                                             {initials}
                                         </div>
                                         <div className="min-w-0 flex-1">
-                                            <div className="mb-0.5 flex items-baseline justify-between">
-                                                <span className="truncate text-xs font-bold text-foreground">
+                                            <div className="mb-0.5 flex items-baseline justify-between gap-2">
+                                                <span className="truncate text-sm font-semibold text-foreground">
                                                     {chat.customer_name ||
                                                         chat.customer_phone}
                                                 </span>
                                                 {chat.last_message_at && (
-                                                    <span className="text-[9px] whitespace-nowrap text-muted-foreground">
+                                                    <span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">
                                                         <LiveTime
                                                             date={
                                                                 chat.last_message_at
@@ -556,7 +710,7 @@ export default function InboxIndex({
                                                     </span>
                                                 )}
                                             </div>
-                                            <p className="truncate font-mono text-[10px] text-muted-foreground">
+                                            <p className="truncate text-xs text-muted-foreground">
                                                 {chat.customer_phone}
                                             </p>
                                         </div>
@@ -579,25 +733,41 @@ export default function InboxIndex({
                 </div>
 
                 {/* 2. Middle Pane: Live Chat Feed */}
-                <div className="relative flex flex-1 flex-col border-r border-border/40 bg-background">
+                <div
+                    className={cn(
+                        'relative min-h-0 min-w-0 flex-1 flex-col bg-background @2xl:flex @5xl:border-r @5xl:border-border/40',
+                        selectedChat ? 'flex' : 'hidden',
+                    )}
+                >
                     {selectedChat ? (
                         <>
                             {/* Chat Toolbar Header */}
-                            <div className="flex items-center justify-between border-b bg-slate-50/30 p-4 dark:bg-zinc-950/10">
-                                <div className="flex items-center gap-3">
-                                    <div className="flex h-9 w-9 items-center justify-center rounded-full bg-primary/10 text-xs font-bold text-primary">
+                            <div className="flex shrink-0 items-center justify-between gap-1 border-b bg-slate-50/30 px-2 py-2 @2xl:px-4 dark:bg-zinc-950/10">
+                                <div className="flex min-w-0 items-center gap-2 @2xl:gap-3">
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="icon"
+                                        aria-label="Back to conversations"
+                                        disabled={sending}
+                                        onClick={() => setSelectedChat(null)}
+                                        className="size-11 shrink-0 @2xl:hidden"
+                                    >
+                                        <ArrowLeft className="size-4" />
+                                    </Button>
+                                    <div className="grid size-9 shrink-0 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
                                         {getInitials(
                                             selectedChat.customer_name ||
                                                 'Customer',
                                         )}
                                     </div>
-                                    <div>
-                                        <h4 className="text-xs font-bold text-foreground">
+                                    <div className="min-w-0">
+                                        <h4 className="truncate text-sm font-semibold text-foreground">
                                             {selectedChat.customer_name ||
                                                 selectedChat.customer_phone}
                                         </h4>
-                                        <div className="mt-0.5 flex items-center gap-2">
-                                            <span className="font-mono text-[10px] text-muted-foreground">
+                                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                                            <span className="truncate text-xs text-muted-foreground">
                                                 {selectedChat.customer_phone}
                                             </span>
                                             {sessionOpen ? (
@@ -618,11 +788,76 @@ export default function InboxIndex({
                                         </div>
                                     </div>
                                 </div>
-                                <div className="flex items-center gap-2">
+                                <div className="flex shrink-0 items-center">
+                                    <Sheet>
+                                        <SheetTrigger asChild>
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="icon"
+                                                aria-label="Contact info"
+                                                className="size-11 @5xl:hidden"
+                                            >
+                                                <Info className="size-4" />
+                                            </Button>
+                                        </SheetTrigger>
+                                        <SheetContent
+                                            side="right"
+                                            className="w-[min(22rem,calc(100vw-1rem))] overflow-y-auto"
+                                        >
+                                            <SheetHeader className="pr-12">
+                                                <SheetTitle>
+                                                    Contact info
+                                                </SheetTitle>
+                                                <SheetDescription className="wrap-anywhere">
+                                                    {selectedChat.customer_name ||
+                                                        'WhatsApp customer'}
+                                                </SheetDescription>
+                                            </SheetHeader>
+                                            <dl className="grid gap-4 px-4 text-sm">
+                                                <div>
+                                                    <dt className="text-muted-foreground">
+                                                        Phone number
+                                                    </dt>
+                                                    <dd>
+                                                        {
+                                                            selectedChat.customer_phone
+                                                        }
+                                                    </dd>
+                                                </div>
+                                                <div>
+                                                    <dt className="text-muted-foreground">
+                                                        Reply window
+                                                    </dt>
+                                                    <dd>
+                                                        {sessionOpen
+                                                            ? formatSessionTime(
+                                                                  sessionRemaining,
+                                                              )
+                                                            : 'Closed'}
+                                                    </dd>
+                                                </div>
+                                                {selectedChat.last_message_at && (
+                                                    <div>
+                                                        <dt className="text-muted-foreground">
+                                                            Last message
+                                                        </dt>
+                                                        <dd>
+                                                            <LiveTime
+                                                                date={
+                                                                    selectedChat.last_message_at
+                                                                }
+                                                            />
+                                                        </dd>
+                                                    </div>
+                                                )}
+                                            </dl>
+                                        </SheetContent>
+                                    </Sheet>
                                     <Button
                                         variant="ghost"
                                         size="icon"
-                                        className={`h-8 w-8 ${showDetailPanel ? 'bg-primary/5 text-primary' : 'text-muted-foreground'}`}
+                                        className={`hidden size-9 @5xl:inline-flex ${showDetailPanel ? 'bg-primary/5 text-primary' : 'text-muted-foreground'}`}
                                         onClick={() =>
                                             setShowDetailPanel(!showDetailPanel)
                                         }
@@ -634,7 +869,10 @@ export default function InboxIndex({
                             </div>
 
                             {/* Live Message History */}
-                            <div className="flex-1 space-y-4 overflow-y-auto bg-slate-50/20 p-6 dark:bg-zinc-950/5">
+                            <div
+                                ref={historyRef}
+                                className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain bg-slate-50/20 p-3 @2xl:space-y-4 @2xl:p-6 dark:bg-zinc-950/5"
+                            >
                                 {loadingMessages ? (
                                     <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
                                         Loading chat transcripts...
@@ -650,15 +888,22 @@ export default function InboxIndex({
                                                 className={`flex ${isOutbound ? 'justify-end' : 'justify-start'}`}
                                             >
                                                 <div
-                                                    className={`relative max-w-[65%] rounded-2xl px-4 py-3 text-xs leading-relaxed shadow-sm ${
+                                                    className={`relative max-w-[88%] min-w-0 rounded-2xl px-3 py-2 text-sm leading-relaxed shadow-sm @2xl:max-w-[75%] ${
                                                         isOutbound
                                                             ? 'rounded-tr-none bg-primary text-white'
                                                             : 'rounded-tl-none border border-border/20 bg-zinc-100 text-foreground dark:bg-zinc-800'
                                                     }`}
                                                 >
-                                                    <p className="font-sans whitespace-pre-wrap">
-                                                        {msg.body}
-                                                    </p>
+                                                    {msg.has_media && (
+                                                        <MessageAttachment
+                                                            message={msg}
+                                                        />
+                                                    )}
+                                                    {msg.body && (
+                                                        <p className="font-sans wrap-anywhere whitespace-pre-wrap">
+                                                            {msg.body}
+                                                        </p>
+                                                    )}
 
                                                     {/* Time & Delivery Badge */}
                                                     <div className="mt-1.5 flex items-center justify-end gap-1 text-[8px] opacity-70">
@@ -706,13 +951,12 @@ export default function InboxIndex({
                                         </p>
                                     </div>
                                 )}
-                                <div ref={chatEndRef} />
                             </div>
 
                             {/* Outbound Messaging Form */}
                             <form
                                 onSubmit={handleSendMessage}
-                                className="flex flex-col gap-2 border-t bg-background p-4"
+                                className="flex max-h-[65%] shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain border-t bg-background px-2 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] @2xl:max-h-[75%] @2xl:p-4"
                             >
                                 {/* Warning Alert if session is closed */}
                                 {!sessionOpen && (
@@ -723,9 +967,8 @@ export default function InboxIndex({
                                                 24-Hour Session Closed:
                                             </span>{' '}
                                             You can only reply with an approved
-                                            Meta template message. Once the user
-                                            replies, the 24-hour free-text
-                                            window will reopen.
+                                            template. When the customer replies,
+                                            you can send text and attachments.
                                         </div>
                                     </div>
                                 )}
@@ -736,18 +979,18 @@ export default function InboxIndex({
                                         <button
                                             type="button"
                                             onClick={() => setMode('text')}
-                                            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                                            className={`min-h-9 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                                                 mode === 'text'
                                                     ? 'border border-primary/20 bg-primary/10 text-primary'
                                                     : 'text-muted-foreground hover:bg-zinc-100 dark:hover:bg-zinc-900'
                                             }`}
                                         >
-                                            Text Message
+                                            Reply
                                         </button>
                                         <button
                                             type="button"
                                             onClick={() => setMode('template')}
-                                            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                                            className={`min-h-9 rounded-md px-3 py-1.5 text-xs font-semibold transition ${
                                                 mode === 'template'
                                                     ? 'border border-primary/20 bg-primary/10 text-primary'
                                                     : 'text-muted-foreground hover:bg-zinc-100 dark:hover:bg-zinc-900'
@@ -759,38 +1002,135 @@ export default function InboxIndex({
                                 )}
 
                                 {mode === 'text' ? (
-                                    <div className="flex gap-2">
-                                        <Input
-                                            value={newMessage}
-                                            onChange={(e) =>
-                                                setNewMessage(e.target.value)
-                                            }
-                                            placeholder="Type your reply here..."
-                                            className="flex-1 text-xs focus-visible:ring-primary"
-                                            disabled={sending}
-                                        />
-                                        <Button
-                                            type="submit"
-                                            disabled={
-                                                !newMessage.trim() || sending
-                                            }
-                                            className="h-10 gap-1.5 bg-primary px-4 text-white shadow-sm hover:bg-primary/95"
-                                        >
-                                            <Send className="h-3.5 w-3.5" />
-                                            <span className="text-xs">
-                                                {sending
-                                                    ? 'Sending...'
-                                                    : 'Send'}
-                                            </span>
-                                        </Button>
+                                    <div className="flex flex-col gap-2">
+                                        {attachment && (
+                                            <div className="flex min-w-0 items-center gap-2 rounded-md border px-2 py-1 text-xs">
+                                                <Paperclip className="size-3.5 shrink-0" />
+                                                <span
+                                                    className="min-w-0 flex-1 truncate"
+                                                    title={attachment.name}
+                                                >
+                                                    {attachment.name}
+                                                </span>
+                                                <Button
+                                                    type="button"
+                                                    variant="ghost"
+                                                    size="icon"
+                                                    aria-label="Remove attachment"
+                                                    disabled={sending}
+                                                    onClick={() =>
+                                                        setAttachment(null)
+                                                    }
+                                                >
+                                                    <X className="size-4" />
+                                                </Button>
+                                            </div>
+                                        )}
+                                        <div className="flex items-end gap-2">
+                                            <input
+                                                type="file"
+                                                ref={attachmentInput}
+                                                accept={acceptedAttachments}
+                                                className="hidden"
+                                                onChange={(event) => {
+                                                    const file =
+                                                        event.currentTarget
+                                                            .files?.[0];
+
+                                                    if (file) {
+                                                        setAttachment(file);
+                                                    }
+
+                                                    event.currentTarget.value =
+                                                        '';
+                                                }}
+                                            />
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="icon"
+                                                aria-label="Attach file"
+                                                className="size-11 shrink-0"
+                                                disabled={
+                                                    sending || !sessionOpen
+                                                }
+                                                onClick={() =>
+                                                    attachmentInput.current?.click()
+                                                }
+                                            >
+                                                <Paperclip className="size-4" />
+                                            </Button>
+                                            {!isAudioAttachment && (
+                                                <Textarea
+                                                    value={newMessage}
+                                                    onChange={(event) =>
+                                                        setNewMessage(
+                                                            event.target.value,
+                                                        )
+                                                    }
+                                                    onKeyDown={(event) => {
+                                                        if (
+                                                            event.key ===
+                                                                'Enter' &&
+                                                            !event.shiftKey &&
+                                                            !event.nativeEvent
+                                                                .isComposing
+                                                        ) {
+                                                            event.preventDefault();
+                                                            event.currentTarget.form?.requestSubmit();
+                                                        }
+                                                    }}
+                                                    aria-label={
+                                                        attachment
+                                                            ? 'Caption'
+                                                            : 'Message'
+                                                    }
+                                                    placeholder={
+                                                        attachment
+                                                            ? 'Add a caption…'
+                                                            : 'Type a message…'
+                                                    }
+                                                    rows={1}
+                                                    maxLength={
+                                                        attachment ? 1024 : 4096
+                                                    }
+                                                    className="max-h-32 min-h-11 min-w-0 flex-1 resize-none px-3 py-2 text-base @2xl:resize-y @2xl:text-sm"
+                                                    disabled={
+                                                        sending || !sessionOpen
+                                                    }
+                                                />
+                                            )}
+                                            <Button
+                                                type="submit"
+                                                disabled={
+                                                    (!attachment &&
+                                                        !newMessage.trim()) ||
+                                                    sending ||
+                                                    !sessionOpen
+                                                }
+                                                aria-label="Send message"
+                                                className="h-11 min-w-11 shrink-0 gap-1.5 bg-primary px-2 text-white shadow-sm hover:bg-primary/95 @2xl:px-4"
+                                            >
+                                                <Send className="h-3.5 w-3.5" />
+                                                <span className="hidden text-xs min-[360px]:inline">
+                                                    {sending
+                                                        ? 'Sending...'
+                                                        : 'Send'}
+                                                </span>
+                                            </Button>
+                                        </div>
                                     </div>
                                 ) : (
                                     <div className="flex flex-col gap-3 p-1 text-left">
-                                        <div className="flex items-center gap-2">
-                                            <span className="shrink-0 text-xs font-bold text-muted-foreground">
-                                                Select Template:
-                                            </span>
+                                        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-x-2 gap-y-1">
+                                            <label
+                                                htmlFor="inbox-template"
+                                                className="col-span-full text-xs font-semibold text-muted-foreground"
+                                            >
+                                                Approved template
+                                            </label>
                                             <select
+                                                id="inbox-template"
                                                 value={selectedTemplateId}
                                                 onChange={(e) => {
                                                     setSelectedTemplateId(
@@ -800,11 +1140,10 @@ export default function InboxIndex({
                                                     );
                                                     setTemplateVars([]);
                                                 }}
-                                                className="flex-1 cursor-pointer rounded-lg border border-border bg-background px-3 py-2 text-xs font-semibold text-foreground focus:ring-1 focus:ring-primary focus:outline-none"
+                                                className="h-11 w-full min-w-0 cursor-pointer rounded-lg border border-border bg-background px-2 text-base font-semibold text-foreground focus:ring-1 focus:ring-primary focus:outline-none @2xl:text-sm"
                                             >
                                                 <option value="">
-                                                    -- Choose approved template
-                                                    --
+                                                    Choose template
                                                 </option>
                                                 {templates.map((t) => (
                                                     <option
@@ -821,7 +1160,7 @@ export default function InboxIndex({
                                                     !selectedTemplateId ||
                                                     sending
                                                 }
-                                                className="h-9 gap-1.5 bg-primary px-4 text-white shadow-sm hover:bg-primary/95"
+                                                className="h-11 gap-1.5 bg-primary px-3 text-white shadow-sm hover:bg-primary/95"
                                             >
                                                 <Send className="h-3.5 w-3.5" />
                                                 <span className="text-xs">
@@ -904,7 +1243,7 @@ export default function InboxIndex({
                                                                             },
                                                                         );
                                                                     }}
-                                                                    className="h-8 flex-1 text-xs"
+                                                                    className="min-w-0 flex-1 text-base @2xl:text-sm"
                                                                 />
                                                             </div>
                                                         ),
@@ -914,17 +1253,6 @@ export default function InboxIndex({
                                         )}
                                     </div>
                                 )}
-
-                                <div className="flex items-center justify-between px-1 text-[10px] text-muted-foreground">
-                                    <span>
-                                        {mode === 'text'
-                                            ? `Character count: ${newMessage.length}`
-                                            : 'Template variables will be injected'}
-                                    </span>
-                                    <span className="font-medium text-primary">
-                                        Standard message pricing applies
-                                    </span>
-                                </div>
                             </form>
                         </>
                     ) : (
@@ -946,7 +1274,7 @@ export default function InboxIndex({
 
                 {/* 3. Right Pane: Customer Details Side Panel */}
                 {selectedChat && showDetailPanel && (
-                    <div className="relative flex w-80 shrink-0 flex-col bg-slate-50/20 p-6 transition-all duration-300 dark:bg-zinc-950/10">
+                    <div className="relative hidden w-64 shrink-0 flex-col bg-slate-50/20 p-6 @5xl:flex dark:bg-zinc-950/10">
                         <button
                             onClick={() => setShowDetailPanel(false)}
                             className="absolute top-4 right-4 rounded-md p-1 text-muted-foreground hover:bg-zinc-200 dark:hover:bg-zinc-800"
@@ -1056,7 +1384,9 @@ export default function InboxIndex({
                                     <div className="flex justify-between">
                                         <span>Session window:</span>
                                         <span className="font-semibold text-foreground">
-                                            {sessionOpen ? 'Open (24h)' : 'Closed'}
+                                            {sessionOpen
+                                                ? 'Open (24h)'
+                                                : 'Closed'}
                                         </span>
                                     </div>
                                 </div>
@@ -1069,4 +1399,4 @@ export default function InboxIndex({
     );
 }
 
-InboxIndex.layout = (page: any) => page;
+InboxIndex.layout = { flushOnMobile: true };

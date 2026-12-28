@@ -59,6 +59,7 @@ Route::middleware(['auth', 'verified', 'client'])
             Route::post('inbox/contacts/{contact}', [InboxController::class, 'openContact'])->name('inbox.open-contact');
             Route::get('inbox/chats/{chat}/messages', [InboxController::class, 'messages'])->name('inbox.messages');
             Route::post('inbox/chats/{chat}/send', [InboxController::class, 'sendMessage'])->name('inbox.send');
+            Route::get('inbox/messages/{message}/media', [InboxController::class, 'media'])->name('inbox.media');
 
             // Developer Panel
             Route::get('developer', [DeveloperController::class, 'index'])->name('developer.index');

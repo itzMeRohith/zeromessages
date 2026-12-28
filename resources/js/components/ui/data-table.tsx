@@ -67,7 +67,7 @@ export function DataTable<T>({
     };
 
     return (
-        <div className={cn('space-y-4', className)}>
+        <div className={cn('min-w-0 space-y-4', className)}>
             {((searchKey && !onSearchChange) || onSearchChange) && (
                 <div className="relative flex max-w-sm items-center">
                     <Search className="absolute left-3 h-4 w-4 text-muted-foreground" />
@@ -128,17 +128,17 @@ export function DataTable<T>({
             </div>
 
             {pagination && pagination.lastPage > 1 && (
-                <div className="flex items-center justify-between py-2">
+                <div className="flex flex-wrap items-center justify-between gap-3 py-2">
                     <p className="text-xs text-muted-foreground">
                         Total of <span className="font-semibold">{pagination.total}</span> items
                     </p>
-                    <div className="flex items-center space-x-2">
+                    <div className="flex items-center gap-2">
                         <Button
                             variant="outline"
                             size="sm"
                             disabled={pagination.currentPage === 1}
                             onClick={() => pagination.onPageChange(pagination.currentPage - 1)}
-                            className="h-8 px-2"
+                            className="size-11 sm:size-8"
                         >
                             <ChevronLeft className="h-4 w-4" />
                             <span className="sr-only">Previous Page</span>
@@ -151,7 +151,7 @@ export function DataTable<T>({
                             size="sm"
                             disabled={pagination.currentPage === pagination.lastPage}
                             onClick={() => pagination.onPageChange(pagination.currentPage + 1)}
-                            className="h-8 px-2"
+                            className="size-11 sm:size-8"
                         >
                             <ChevronRight className="h-4 w-4" />
                             <span className="sr-only">Next Page</span>

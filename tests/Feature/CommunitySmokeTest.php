@@ -2,6 +2,7 @@
 
 use App\Models\Tenant;
 use App\Models\User;
+use Inertia\Testing\AssertableInertia as Assert;
 
 test('community dashboard pages render for a workspace user', function (string $path) {
     $workspace = Tenant::create([
@@ -27,6 +28,25 @@ test('community dashboard pages render for a workspace user', function (string $
     'contacts' => '/dashboard/contacts',
     'automations' => '/dashboard/automations',
     'developer' => '/dashboard/developer',
+]);
+
+test('mobile entry pages use the client dashboard and preserve browser zoom', function (string $name, string $component): void {
+    $workspace = Tenant::factory()->create([
+        'name' => 'Mobile Smoke Workspace',
+        'email' => 'mobile-smoke@example.com',
+        'status' => 'active',
+    ]);
+    $user = User::factory()->create(['role' => 'client', 'tenant_id' => $workspace->id]);
+
+    $this->actingAs($user)
+        ->get(route($name))
+        ->assertOk()
+        ->assertSee('<meta name="viewport" content="width=device-width, initial-scale=1">', false)
+        ->assertInertia(fn (Assert $page) => $page->component($component));
+})->with([
+    ['client.inbox.index', 'client/inbox/index'],
+    ['client.campaigns.create', 'client/campaigns/create'],
+    ['client.automations.create', 'client/automations/create'],
 ]);
 
 test('community provisions a workspace for legacy users without one', function () {

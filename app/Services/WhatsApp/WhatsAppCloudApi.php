@@ -5,7 +5,9 @@ namespace App\Services\WhatsApp;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
+use RuntimeException;
 
 class WhatsAppCloudApi
 {
@@ -184,7 +186,7 @@ class WhatsAppCloudApi
             }
             $data = $response->json('data');
             if (! is_array($data)) {
-                throw new \RuntimeException('Meta returned an invalid collection.');
+                throw new RuntimeException('Meta returned an invalid collection.');
             }
             $templates = array_merge($templates, $data);
             if (! $response->json('paging.next')) {
@@ -192,7 +194,7 @@ class WhatsAppCloudApi
             }
             $next = $response->json('paging.cursors.after');
             if (! is_string($next) || $next === '' || isset($seen[$next]) || count($seen) >= 1000) {
-                throw new \RuntimeException('Meta pagination did not advance safely.');
+                throw new RuntimeException('Meta pagination did not advance safely.');
             }
             $seen[$next] = true;
             $after = $next;
@@ -255,5 +257,70 @@ class WhatsAppCloudApi
         ];
 
         return $this->client()->post("{$phoneNumberId}/messages", $payload);
+    }
+
+    public function uploadMedia(string $phoneNumberId, UploadedFile $file, string $filename): string
+    {
+        $stream = fopen($file->getPathname(), 'rb');
+        if ($stream === false) {
+            throw new RuntimeException('Could not read the attachment.');
+        }
+
+        try {
+            $mimeType = $file->getMimeType();
+            $response = $this->client()->timeout(120)
+                ->attach('file', $stream, $filename, ['Content-Type' => $mimeType])
+                ->post("{$phoneNumberId}/media", ['messaging_product' => 'whatsapp', 'type' => $mimeType]);
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
+
+        $mediaId = $response->json('id');
+        if (! $response->successful() || ! is_string($mediaId) || $mediaId === '') {
+            throw new RuntimeException('Meta media ID missing.');
+        }
+
+        return $mediaId;
+    }
+
+    public function sendMediaMessage(string $phoneNumberId, string $to, string $type, string $mediaId, string $filename, ?string $caption): Response
+    {
+        $media = ['id' => $mediaId];
+        if ($type === 'document') {
+            $media['filename'] = $filename;
+        }
+        if ($type !== 'audio' && $caption !== null) {
+            $media['caption'] = $caption;
+        }
+
+        return $this->client()->post("{$phoneNumberId}/messages", [
+            'messaging_product' => 'whatsapp',
+            'recipient_type' => 'individual',
+            'to' => $to,
+            'type' => $type,
+            $type => $media,
+        ]);
+    }
+
+    public function downloadMedia(string $phoneNumberId, string $mediaId): Response
+    {
+        $url = $this->client()->withoutRedirecting()->get(rawurlencode($mediaId), [
+            'phone_number_id' => $phoneNumberId,
+        ])->json('url');
+        $parts = is_string($url) ? parse_url($url) : false;
+
+        if (($parts['scheme'] ?? null) !== 'https'
+            || ! in_array($parts['host'] ?? null, ['lookaside.fbsbx.com', 'lookaside.facebook.com'], true)
+            || isset($parts['user']) || isset($parts['pass'])
+            || ($parts['port'] ?? 443) !== 443) {
+            throw new RuntimeException('Meta returned an invalid media URL.');
+        }
+
+        return $this->client()->withoutRedirecting()
+            ->accept('*/*')
+            ->withOptions(['stream' => true])
+            ->get($url);
     }
 }

@@ -68,6 +68,10 @@ export function AppSidebarHeader({
     }, []);
 
     const toggleFullscreen = () => {
+        if (!document.fullscreenEnabled) {
+            return;
+        }
+
         if (!document.fullscreenElement) {
             document.documentElement.requestFullscreen().catch((err) => {
                 console.error(err);
@@ -82,29 +86,33 @@ export function AppSidebarHeader({
     };
 
     return (
-        <header className="flex h-24 shrink-0 items-center justify-between gap-4 px-6 transition-[width,height] ease-linear md:px-10">
-            <div className="flex min-w-0 items-center gap-3">
-                <SidebarTrigger className="-ml-1" />
-                <Breadcrumbs breadcrumbs={breadcrumbs} />
+        <header className="flex h-[var(--app-header-height,3.5rem)] shrink-0 items-center justify-between gap-2 px-4 sm:gap-4 sm:px-6 md:h-[var(--app-header-height,6rem)] md:px-8 xl:px-10">
+            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+                <SidebarTrigger className="-ml-1 size-11 shrink-0 md:size-10" />
+                <div className="hidden min-w-0 sm:block">
+                    <Breadcrumbs breadcrumbs={breadcrumbs} />
+                </div>
             </div>
-            <div className="flex shrink-0 items-center gap-2 rounded-full bg-white px-4 py-2 shadow-sm dark:bg-card">
+            <div className="flex shrink-0 items-center gap-1 rounded-full bg-white px-1 shadow-sm md:gap-2 md:px-4 md:py-2 dark:bg-card">
+                {
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        className="hidden size-9 rounded-full md:inline-flex"
+                        onClick={toggleFullscreen}
+                    >
+                        {isFullscreen ? (
+                            <Shrink className="size-5" />
+                        ) : (
+                            <Expand className="size-5" />
+                        )}
+                        <span className="sr-only">Fullscreen</span>
+                    </Button>
+                }
                 <Button
                     variant="ghost"
                     size="icon"
-                    className="size-9 rounded-full"
-                    onClick={toggleFullscreen}
-                >
-                    {isFullscreen ? (
-                        <Shrink className="size-5" />
-                    ) : (
-                        <Expand className="size-5" />
-                    )}
-                    <span className="sr-only">Fullscreen</span>
-                </Button>
-                <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-9 rounded-full"
+                    className="size-11 rounded-full md:size-9"
                     onClick={toggleAppearance}
                 >
                     {resolvedAppearance === 'dark' ? (
@@ -120,7 +128,7 @@ export function AppSidebarHeader({
                         <Button
                             variant="ghost"
                             size="icon"
-                            className="relative size-9 cursor-pointer rounded-full"
+                            className="relative size-11 cursor-pointer rounded-full md:size-9"
                         >
                             <Bell className="size-5" />
                             {notifications.length > 0 && (
@@ -132,7 +140,7 @@ export function AppSidebarHeader({
                         </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent
-                        className="w-80 p-2 text-left"
+                        className="w-80 max-w-[calc(100vw-1.5rem)] p-2 text-left"
                         align="end"
                     >
                         <div className="mb-2 flex items-center justify-between border-b px-2 pb-2">
@@ -183,7 +191,7 @@ export function AppSidebarHeader({
                                                     `/dashboard/notifications/${n.id}/read`,
                                                 )
                                             }
-                                            className="absolute top-2 right-2 rounded p-1 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:bg-neutral-200 dark:hover:bg-neutral-800"
+                                            className="absolute top-1 right-1 grid size-8 place-items-center rounded text-muted-foreground transition-opacity hover:bg-neutral-200 md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100 dark:hover:bg-neutral-800"
                                             title="Mark read"
                                         >
                                             <Check className="h-3 w-3" />
@@ -205,7 +213,7 @@ export function AppSidebarHeader({
                         <DropdownMenuTrigger asChild>
                             <Button
                                 variant="ghost"
-                                className="flex cursor-pointer items-center justify-center rounded-full p-0 focus-visible:ring-2 focus-visible:ring-ring"
+                                className="flex size-11 cursor-pointer items-center justify-center rounded-full p-0 focus-visible:ring-2 focus-visible:ring-ring md:size-9"
                             >
                                 <Avatar className="size-8 ring-4 ring-slate-100 dark:ring-slate-800">
                                     <AvatarImage

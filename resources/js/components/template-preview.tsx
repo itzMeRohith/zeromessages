@@ -1,4 +1,4 @@
-import { CornerDownLeft, ExternalLink, Phone } from 'lucide-react';
+import { Copy, CornerDownLeft, ExternalLink, Phone } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface TemplatePreviewProps {
@@ -10,7 +10,7 @@ interface TemplatePreviewProps {
     bodyText?: string;
     footerText?: string;
     buttons?: Array<{
-        type: 'QUICK_REPLY' | 'PHONE_NUMBER' | 'URL';
+        type: 'QUICK_REPLY' | 'PHONE_NUMBER' | 'URL' | 'COPY_CODE';
         text: string;
         phone_number?: string;
         url?: string;
@@ -136,6 +136,9 @@ export function TemplatePreview({
                                 )}
                                 {btn.type === 'URL' && (
                                     <ExternalLink className="mr-1.5 h-3 w-3 shrink-0" />
+                                )}
+                                {btn.type === 'COPY_CODE' && (
+                                    <Copy className="mr-1.5 h-3 w-3 shrink-0" />
                                 )}
                                 {btn.text || 'Button'}
                             </div>

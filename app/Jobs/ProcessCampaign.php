@@ -29,7 +29,8 @@ class ProcessCampaign implements ShouldQueue
 
     public function failed(?\Throwable $exception): void
     {
-        if (! CrmCampaignGuard::applies($this->campaign)) {
+        if (! CrmCampaignGuard::applies($this->campaign)
+            && ! $this->campaign->recipients()->whereNotNull('template_variables->prepared_components')->exists()) {
             return;
         }
         $this->campaign->recipients()->where('status', 'pending')->update([
@@ -65,7 +66,7 @@ class ProcessCampaign implements ShouldQueue
             ->get();
 
         if ($pendingRecipients->isEmpty()) {
-            if (CrmCampaignGuard::applies($this->campaign) && $this->campaign->recipients()->where('status', 'processing')->exists()) {
+            if ($this->campaign->recipients()->where('status', 'processing')->exists()) {
                 return;
             }
             $this->campaign->update([

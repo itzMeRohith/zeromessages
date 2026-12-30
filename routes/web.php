@@ -8,6 +8,7 @@ use App\Http\Controllers\Client\DashboardController as ClientDashboardController
 use App\Http\Controllers\Client\DeveloperController;
 use App\Http\Controllers\Client\InboxController;
 use App\Http\Controllers\Client\MessageTemplateController;
+use App\Http\Controllers\Client\SendTemplateController;
 use App\Http\Controllers\Client\WhatsappAccountController;
 use App\Http\Controllers\Webhook\WhatsAppWebhookController;
 use App\Models\SystemNotification;
@@ -84,6 +85,8 @@ Route::middleware(['auth', 'verified', 'client'])
             Route::post('templates/sync', [MessageTemplateController::class, 'sync'])->name('templates.sync');
 
             // Campaigns
+            Route::get('send-template', [SendTemplateController::class, 'create'])->name('send-template.create');
+            Route::post('send-template', [SendTemplateController::class, 'store'])->name('send-template.store');
             Route::get('campaigns', [CampaignController::class, 'index'])->name('campaigns.index');
             Route::get('campaigns/create', [CampaignController::class, 'create'])->name('campaigns.create');
             Route::post('campaigns', [CampaignController::class, 'store'])->name('campaigns.store');

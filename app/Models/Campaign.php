@@ -89,7 +89,7 @@ class Campaign extends Model
         }
 
         return ! $this->recipients()
-            ->where('status', 'pending')
+            ->whereIn('status', ['pending', 'processing'])
             ->exists();
     }
 }

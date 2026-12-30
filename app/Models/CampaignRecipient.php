@@ -32,6 +32,11 @@ class CampaignRecipient extends Model
         ];
     }
 
+    public function hasPreparedTemplateComponents(): bool
+    {
+        return is_array($this->template_variables['prepared_components'] ?? null);
+    }
+
     /**
      * Get the campaign that the recipient belongs to.
      */

@@ -3,6 +3,7 @@ import {
     FileText,
     LayoutGrid,
     Megaphone,
+    Send,
     Smartphone,
     MessageSquare,
     Users,
@@ -19,6 +20,7 @@ import {
     SidebarMenuButton,
     SidebarMenuItem,
 } from '@/components/ui/sidebar';
+import { create as createTemplateSend } from '@/routes/client/send-template';
 import type { NavItem } from '@/types';
 
 const mainNavItems: NavItem[] = [
@@ -51,6 +53,11 @@ const mainNavItems: NavItem[] = [
         title: 'Templates',
         href: '/dashboard/templates',
         icon: FileText,
+    },
+    {
+        title: 'Send Template',
+        href: createTemplateSend(),
+        icon: Send,
     },
     {
         title: 'Campaigns',

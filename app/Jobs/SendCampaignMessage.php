@@ -37,21 +37,32 @@ class SendCampaignMessage implements ShouldQueue
         public Campaign $campaign,
         public CampaignRecipient $recipient,
     ) {
-        if (CrmCampaignGuard::applies($campaign)) {
+        if ($this->usesRecipientClaim()) {
             $this->tries = 0;
         }
     }
 
     public function middleware(): array
     {
-        return CrmCampaignGuard::applies($this->campaign)
-            ? [(new WithoutOverlapping('crm-recipient:'.$this->recipient->id))->shared()->releaseAfter(5)->expireAfter(180)]
+        $lockPrefix = $this->recipient->hasPreparedTemplateComponents() ? 'campaign-recipient:' : 'crm-recipient:';
+
+        return $this->usesRecipientClaim()
+            ? [(new WithoutOverlapping($lockPrefix.$this->recipient->id))->shared()->releaseAfter(5)->expireAfter(180)]
             : [];
     }
 
     public function retryUntil(): ?\DateTimeInterface
     {
+        if ($this->recipient->hasPreparedTemplateComponents()) {
+            return now()->addDay();
+        }
+
         return CrmCampaignGuard::applies($this->campaign) ? $this->campaign->created_at->copy()->addDay() : null;
+    }
+
+    protected function usesRecipientClaim(): bool
+    {
+        return $this->recipient->hasPreparedTemplateComponents() || CrmCampaignGuard::applies($this->campaign);
     }
 
     /**
@@ -60,7 +71,10 @@ class SendCampaignMessage implements ShouldQueue
     public function handle(WhatsAppCloudApi $whatsAppApi): void
     {
         $isCrm = CrmCampaignGuard::applies($this->campaign);
-        if ($isCrm) {
+        $hasPreparedComponents = $this->recipient->hasPreparedTemplateComponents();
+        $usesRecipientClaim = $isCrm || $hasPreparedComponents;
+
+        if ($usesRecipientClaim) {
             $this->campaign->refresh();
             $this->recipient->refresh();
             if ($this->recipient->status === 'processing') {
@@ -73,7 +87,7 @@ class SendCampaignMessage implements ShouldQueue
             if ($this->campaign->status === 'paused' || $this->recipient->status !== 'pending') {
                 return;
             }
-            if (! CrmCampaignGuard::rateAllowed($this->campaign)) {
+            if ($isCrm && ! CrmCampaignGuard::rateAllowed($this->campaign)) {
                 $this->release(1);
 
                 return;
@@ -83,7 +97,7 @@ class SendCampaignMessage implements ShouldQueue
                 return;
             }
             $this->recipient->refresh();
-            if (! CrmCampaignGuard::eligible($this->campaign, $this->recipient)) {
+            if ($isCrm && ! CrmCampaignGuard::eligible($this->campaign, $this->recipient)) {
                 $this->recipient->update(['status' => 'failed', 'error_message' => 'Consent, suppression, account or template eligibility changed before dispatch']);
                 $this->campaign->increment('failed_count');
                 $this->checkCampaignCompletion();
@@ -92,14 +106,17 @@ class SendCampaignMessage implements ShouldQueue
             }
         }
         // Skip if campaign is paused or recipient already processed
-        if (! $isCrm && ($this->campaign->status === 'paused' || $this->recipient->status !== 'pending')) {
+        if (! $usesRecipientClaim && ($this->campaign->status === 'paused' || $this->recipient->status !== 'pending')) {
             return;
         }
 
-        $tenant = $this->campaign->tenant;
         $account = $this->campaign->whatsappAccount;
 
         try {
+            if ($hasPreparedComponents && ($account?->status !== 'active' || ! $this->campaign->messageTemplate?->isApproved())) {
+                throw new \RuntimeException('Account or template is no longer available.');
+            }
+
             // Configure custom token if account has one (Embedded Signup)
             if ($account->access_token) {
                 $whatsAppApi->withToken($account->access_token);
@@ -114,7 +131,7 @@ class SendCampaignMessage implements ShouldQueue
                 : $this->sendTemplateMessage($whatsAppApi, $account->phone_number_id);
 
             $messageId = $response->json('messages.0.id');
-            if ($isCrm && (! $response->successful() || ! is_string($messageId) || $messageId === '')) {
+            if ($usesRecipientClaim && (! $response->successful() || ! is_string($messageId) || $messageId === '')) {
                 throw new \RuntimeException('Meta acceptance missing');
             }
 
@@ -153,7 +170,7 @@ class SendCampaignMessage implements ShouldQueue
      */
     public function failed(?\Throwable $exception): void
     {
-        if (! CrmCampaignGuard::applies($this->campaign)) {
+        if (! $this->usesRecipientClaim()) {
             return;
         }
         $changed = CampaignRecipient::query()->whereKey($this->recipient->id)->whereIn('status', ['pending', 'processing'])
@@ -167,11 +184,10 @@ class SendCampaignMessage implements ShouldQueue
     protected function sendTemplateMessage(WhatsAppCloudApi $whatsAppApi, string $phoneNumberId): Response
     {
         $template = $this->campaign->messageTemplate;
-        $components = [];
-
-        if ($this->recipient->template_variables) {
-            $components = $template->getTemplateComponents($this->recipient->template_variables);
-        }
+        $variables = $this->recipient->template_variables ?? [];
+        $components = $this->recipient->hasPreparedTemplateComponents()
+            ? $variables['prepared_components']
+            : ($variables === [] ? [] : $template->getTemplateComponents($variables));
 
         return $whatsAppApi->sendTemplateMessage(
             $phoneNumberId,
@@ -202,10 +218,7 @@ class SendCampaignMessage implements ShouldQueue
             return;
         }
 
-        $hasPending = CrmCampaignGuard::applies($campaign)
-            ? $campaign->recipients()->whereIn('status', ['pending', 'processing'])->exists()
-            : ! $campaign->hasProcessedAllRecipients();
-        if (! $hasPending) {
+        if ($campaign->hasProcessedAllRecipients()) {
             $campaign->update([
                 'status' => 'completed',
                 'completed_at' => now(),

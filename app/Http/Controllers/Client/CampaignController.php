@@ -174,6 +174,16 @@ class CampaignController extends Controller
             return back()->withErrors(['recipients' => __('No recipients found in the selected group.')]);
         }
 
+        foreach ($recipientsList as $recipientData) {
+            $phoneNumber = preg_replace('/[\s().-]+/', '', $recipientData['phone_number']);
+
+            if (str_starts_with($phoneNumber, '+91') && ! preg_match('/\A\+91[0-9]{10}\z/', $phoneNumber)) {
+                return back()->withErrors([
+                    'recipients' => __('Recipient :phone must have exactly 10 digits after +91.', ['phone' => $recipientData['phone_number']]),
+                ])->withInput();
+            }
+        }
+
         $campaign = $tenant->campaigns()->create([
             'whatsapp_account_id' => $account->id,
             'message_template_id' => $template?->id,

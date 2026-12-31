@@ -205,6 +205,17 @@ class SendCampaignMessage implements ShouldQueue
             ? $variables['prepared_components']
             : ($variables === [] ? [] : $template->getTemplateComponents($variables));
 
+        if ($this->campaign->direct_image_path !== null) {
+            $path = Storage::disk('local')->path($this->campaign->direct_image_path);
+            $file = new UploadedFile($path, basename($path), null, null, true);
+            $mediaId = $whatsAppApi->uploadMedia($phoneNumberId, $file, $file->getClientOriginalName());
+            $components = array_values(array_filter($components, fn (array $component): bool => $component['type'] !== 'header'));
+            array_unshift($components, [
+                'type' => 'header',
+                'parameters' => [['type' => 'image', 'image' => ['id' => $mediaId]]],
+            ]);
+        }
+
         return $whatsAppApi->sendTemplateMessage(
             $phoneNumberId,
             $this->recipient->phone_number,

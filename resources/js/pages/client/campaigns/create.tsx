@@ -89,14 +89,11 @@ export default function CampaignCreate({
     >('file');
     const [manualNumbers, setManualNumbers] = React.useState('');
     const [imagePreview, setImagePreview] = React.useState<string | null>(null);
+    const [templateImagePreview, setTemplateImagePreview] = React.useState<
+        string | null
+    >(null);
     const [recipients, setRecipients] = React.useState<ParsedRecipient[]>([]);
     const [parsing, setParsing] = React.useState(false);
-    const browserTimezone = React.useMemo(() => {
-        return (
-            Intl.DateTimeFormat().resolvedOptions().timeZone || defaultTimezone
-        );
-    }, [defaultTimezone]);
-
     const { data, setData, post, processing, errors } = useForm({
         name: '',
         whatsapp_account_id: '',
@@ -104,10 +101,9 @@ export default function CampaignCreate({
         message_template_id: '',
         direct_message_body: '',
         direct_image: null as File | null,
+        template_header_image: null as File | null,
         scheduled_at: '',
-        scheduled_timezone: timezones.includes(browserTimezone)
-            ? browserTimezone
-            : defaultTimezone,
+        scheduled_timezone: defaultTimezone,
         contact_group_id: '',
         recipients: [] as any[],
     });
@@ -138,6 +134,8 @@ export default function CampaignCreate({
         if (messageType === 'direct') {
             setTimeout(() => setSelectedTempId(''), 0);
             setData('message_template_id', '');
+            setData('template_header_image', null);
+            setTemplateImagePreview(null);
         } else {
             setData('direct_message_body', '');
             setData('direct_image', null);
@@ -163,6 +161,15 @@ export default function CampaignCreate({
         setImagePreview(url);
         return () => URL.revokeObjectURL(url);
     }, [data.direct_image]);
+
+    React.useEffect(() => {
+        if (!data.template_header_image) {
+            return;
+        }
+        const url = URL.createObjectURL(data.template_header_image);
+        setTemplateImagePreview(url);
+        return () => URL.revokeObjectURL(url);
+    }, [data.template_header_image]);
 
     const handleManualNumbers = (value: string) => {
         setManualNumbers(value);
@@ -488,9 +495,16 @@ export default function CampaignCreate({
                                             </Label>
                                             <Select
                                                 value={selectedTempId}
-                                                onValueChange={
-                                                    setSelectedTempId
-                                                }
+                                                onValueChange={(value) => {
+                                                    setSelectedTempId(value);
+                                                    setData(
+                                                        'template_header_image',
+                                                        null,
+                                                    );
+                                                    setTemplateImagePreview(
+                                                        null,
+                                                    );
+                                                }}
                                                 disabled={
                                                     filteredTemplates.length ===
                                                     0
@@ -527,6 +541,69 @@ export default function CampaignCreate({
                                                     {errors.message_template_id}
                                                 </span>
                                             )}
+                                            {activeTemplate?.components.some(
+                                                (component) =>
+                                                    component.type.toUpperCase() ===
+                                                        'HEADER' &&
+                                                    component.format?.toUpperCase() ===
+                                                        'IMAGE',
+                                            ) && (
+                                                <div className="mt-3 flex flex-col gap-2">
+                                                    <Label htmlFor="template_header_image">
+                                                        Template header image
+                                                    </Label>
+                                                    <Input
+                                                        key={selectedTempId}
+                                                        id="template_header_image"
+                                                        type="file"
+                                                        accept="image/jpeg,image/png"
+                                                        onChange={(event) => {
+                                                            setData(
+                                                                'template_header_image',
+                                                                event.target
+                                                                    .files?.[0] ??
+                                                                    null,
+                                                            );
+                                                            if (
+                                                                !event.target
+                                                                    .files?.[0]
+                                                            )
+                                                                setTemplateImagePreview(
+                                                                    null,
+                                                                );
+                                                        }}
+                                                    />
+                                                    <span className="text-xs text-muted-foreground">
+                                                        JPEG or PNG, up to 5 MB.
+                                                        This image is sent to
+                                                        every recipient.
+                                                    </span>
+                                                    {errors.template_header_image && (
+                                                        <span className="text-xs text-rose-500">
+                                                            {
+                                                                errors.template_header_image
+                                                            }
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            )}
+                                            {activeTemplate &&
+                                                !activeTemplate.components.some(
+                                                    (component) =>
+                                                        component.type.toUpperCase() ===
+                                                            'HEADER' &&
+                                                        component.format?.toUpperCase() ===
+                                                            'IMAGE',
+                                                ) && (
+                                                    <p className="mt-2 text-xs text-muted-foreground">
+                                                        This approved template
+                                                        has no image header.
+                                                        Choose an image-header
+                                                        template to attach a
+                                                        photo, or use Direct
+                                                        Message.
+                                                    </p>
+                                                )}
                                         </div>
                                     ) : (
                                         <div className="flex flex-col gap-1.5">
@@ -887,20 +964,35 @@ export default function CampaignCreate({
                                         </div>
                                     </div>
                                 ) : templateSpecs ? (
-                                    <TemplatePreview
-                                        name={
-                                            activeTemplate?.name ||
-                                            'campaign_mockup'
-                                        }
-                                        category={activeTemplate?.category}
-                                        language={activeTemplate?.language}
-                                        headerType={templateSpecs.headerType}
-                                        headerText={templateSpecs.headerText}
-                                        bodyText={templateSpecs.bodyText}
-                                        footerText={templateSpecs.footerText}
-                                        buttons={templateSpecs.buttons}
-                                        variables={firstRecipientVars}
-                                    />
+                                    <div className="w-full space-y-3">
+                                        {templateImagePreview && (
+                                            <img
+                                                src={templateImagePreview}
+                                                alt="Template header image preview"
+                                                className="w-full rounded-lg object-cover"
+                                            />
+                                        )}
+                                        <TemplatePreview
+                                            name={
+                                                activeTemplate?.name ||
+                                                'campaign_mockup'
+                                            }
+                                            category={activeTemplate?.category}
+                                            language={activeTemplate?.language}
+                                            headerType={
+                                                templateSpecs.headerType
+                                            }
+                                            headerText={
+                                                templateSpecs.headerText
+                                            }
+                                            bodyText={templateSpecs.bodyText}
+                                            footerText={
+                                                templateSpecs.footerText
+                                            }
+                                            buttons={templateSpecs.buttons}
+                                            variables={firstRecipientVars}
+                                        />
+                                    </div>
                                 ) : (
                                     <div className="py-24 text-center text-xs text-muted-foreground italic">
                                         Select a template to view the message

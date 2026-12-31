@@ -95,7 +95,7 @@ class CampaignController extends Controller
             'templates' => $templates,
             'groups' => $groups,
             'timezones' => DateTimeZone::listIdentifiers(),
-            'defaultTimezone' => config('app.timezone', 'UTC'),
+            'defaultTimezone' => 'Asia/Kolkata',
         ]);
     }
 
@@ -120,6 +120,7 @@ class CampaignController extends Controller
                 Rule::when($request->hasFile('direct_image'), 'max:1024', 'max:4096'),
             ],
             'direct_image' => ['nullable', 'prohibited_unless:message_type,direct', 'image', 'mimes:jpeg,png', 'max:5120'],
+            'template_header_image' => ['nullable', 'prohibited_unless:message_type,template', 'image', 'mimes:jpeg,png', 'max:5120'],
             'scheduled_at' => ['nullable', 'date'],
             'scheduled_timezone' => ['required_with:scheduled_at', 'nullable', 'timezone'],
             'contact_group_id' => ['nullable', 'exists:contact_groups,id'],
@@ -147,6 +148,13 @@ class CampaignController extends Controller
                 ->where('whatsapp_account_id', $account->id)
                 ->where('status', 'approved')
                 ->findOrFail($validated['message_template_id']);
+
+            if ($request->hasFile('template_header_image') && ! collect($template->components)->contains(
+                fn (array $component): bool => strtoupper($component['type'] ?? '') === 'HEADER'
+                    && strtoupper($component['format'] ?? '') === 'IMAGE'
+            )) {
+                return back()->withErrors(['template_header_image' => __('Choose a template with an image header to attach an image.')])->withInput();
+            }
         }
 
         $recipientsList = [];
@@ -185,8 +193,9 @@ class CampaignController extends Controller
             }
         }
 
-        $imagePath = $messageType === 'direct' && $request->hasFile('direct_image')
-            ? $request->file('direct_image')->store('campaigns/'.$tenant->id, 'local')
+        $image = $request->file($messageType === 'direct' ? 'direct_image' : 'template_header_image');
+        $imagePath = $image !== null
+            ? $image->store('campaigns/'.$tenant->id, 'local')
             : null;
 
         $campaign = $tenant->campaigns()->create([

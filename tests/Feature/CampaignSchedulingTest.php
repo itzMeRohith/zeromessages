@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Models\WhatsappAccount;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Queue;
+use Inertia\Testing\AssertableInertia as Assert;
 
 function createSchedulingTenant(): array
 {
@@ -35,6 +36,16 @@ function createSchedulingTenant(): array
 
     return [$tenant, $user, $account];
 }
+
+it('defaults the campaign scheduling form to India time', function () {
+    [, $user] = createSchedulingTenant();
+
+    $this->actingAs($user)->get(route('client.campaigns.create'))
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('client/campaigns/create')
+            ->where('defaultTimezone', 'Asia/Kolkata')
+            ->etc());
+});
 
 it('stores scheduled campaign times in utc using the selected timezone', function () {
     [$tenant, $user, $account] = createSchedulingTenant();

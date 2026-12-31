@@ -5,13 +5,16 @@ namespace App\Jobs;
 use App\Models\Campaign;
 use App\Models\CampaignRecipient;
 use App\Models\SystemNotification;
+use App\Services\WhatsApp\CampaignSendRateLimiter;
 use App\Services\WhatsApp\CrmCampaignGuard;
 use App\Services\WhatsApp\WhatsAppCloudApi;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
@@ -25,7 +28,7 @@ class SendCampaignMessage implements ShouldQueue
     /**
      * The number of times the job may be attempted.
      */
-    public int $tries = 3;
+    public int $tries = 0;
 
     /**
      * The number of seconds to wait before retrying.
@@ -38,11 +41,7 @@ class SendCampaignMessage implements ShouldQueue
     public function __construct(
         public Campaign $campaign,
         public CampaignRecipient $recipient,
-    ) {
-        if ($this->usesRecipientClaim()) {
-            $this->tries = 0;
-        }
-    }
+    ) {}
 
     public function middleware(): array
     {
@@ -55,11 +54,7 @@ class SendCampaignMessage implements ShouldQueue
 
     public function retryUntil(): ?\DateTimeInterface
     {
-        if ($this->recipient->hasPreparedTemplateComponents()) {
-            return now()->addDay();
-        }
-
-        return CrmCampaignGuard::applies($this->campaign) ? $this->campaign->created_at->copy()->addDay() : null;
+        return now()->addDay();
     }
 
     protected function usesRecipientClaim(): bool
@@ -89,8 +84,8 @@ class SendCampaignMessage implements ShouldQueue
             if ($this->campaign->status === 'paused' || $this->recipient->status !== 'pending') {
                 return;
             }
-            if ($isCrm && ! CrmCampaignGuard::rateAllowed($this->campaign)) {
-                $this->release(1);
+            if ($this->job !== null && ! ($this->job instanceof SyncJob) && ! CampaignSendRateLimiter::allow($this->campaign->whatsapp_account_id)) {
+                $this->release(max(1, CampaignSendRateLimiter::cooldownSeconds($this->campaign->whatsapp_account_id)));
 
                 return;
             }
@@ -109,6 +104,12 @@ class SendCampaignMessage implements ShouldQueue
         }
         // Skip if campaign is paused or recipient already processed
         if (! $usesRecipientClaim && ($this->campaign->status === 'paused' || $this->recipient->status !== 'pending')) {
+            return;
+        }
+
+        if (! $usesRecipientClaim && $this->job !== null && ! ($this->job instanceof SyncJob) && ! CampaignSendRateLimiter::allow($this->campaign->whatsapp_account_id)) {
+            $this->release(max(1, CampaignSendRateLimiter::cooldownSeconds($this->campaign->whatsapp_account_id)));
+
             return;
         }
 
@@ -155,6 +156,7 @@ class SendCampaignMessage implements ShouldQueue
                 'status' => 'sent',
                 'whatsapp_message_id' => $messageId,
                 'sent_at' => now(),
+                'error_message' => null,
             ]);
 
             // Update campaign counter
@@ -163,6 +165,25 @@ class SendCampaignMessage implements ShouldQueue
             $this->checkCampaignCompletion();
 
         } catch (\Exception $e) {
+            if ($e instanceof RequestException && (int) $e->response->json('error.code') === 130429
+                && $this->recipient->rate_limit_retry_count < CampaignSendRateLimiter::MAX_RETRIES) {
+                $retryCount = $this->recipient->rate_limit_retry_count + 1;
+                $delay = CampaignSendRateLimiter::retryDelay($retryCount);
+                CampaignSendRateLimiter::cooldown($this->campaign->whatsapp_account_id, $delay);
+                $this->recipient->update([
+                    'status' => 'pending',
+                    'rate_limit_retry_count' => $retryCount,
+                    'error_message' => 'WhatsApp rate limit hit; retry scheduled.',
+                ]);
+                if ($this->job instanceof SyncJob) {
+                    self::dispatch($this->campaign, $this->recipient)->onConnection('database')->delay(now()->addSeconds($delay));
+                } else {
+                    $this->release($delay);
+                }
+
+                return;
+            }
+
             Log::error('Failed to send campaign message', [
                 'campaign_id' => $this->campaign->id,
                 'recipient_id' => $this->recipient->id,
@@ -171,7 +192,9 @@ class SendCampaignMessage implements ShouldQueue
 
             $this->recipient->update([
                 'status' => 'failed',
-                'error_message' => 'Meta message request failed',
+                'error_message' => $e instanceof RequestException && (int) $e->response->json('error.code') === 130429
+                    ? 'WhatsApp rate limit hit (130429); retries exhausted.'
+                    : 'Meta message request failed',
             ]);
 
             $this->campaign->increment('failed_count');
@@ -186,9 +209,6 @@ class SendCampaignMessage implements ShouldQueue
      */
     public function failed(?\Throwable $exception): void
     {
-        if (! $this->usesRecipientClaim()) {
-            return;
-        }
         $changed = CampaignRecipient::query()->whereKey($this->recipient->id)->whereIn('status', ['pending', 'processing'])
             ->update(['status' => 'failed', 'error_message' => 'Queue delivery failed or result unknown; manual reconciliation required']);
         if ($changed) {

@@ -60,6 +60,7 @@ class ProcessCampaign implements ShouldQueue
 
         $batchSize = config('whatsapp.rate_limit.batch_size', 50);
         $batchDelay = config('whatsapp.rate_limit.batch_delay_seconds', 2);
+        $messagesPerSecond = max(1, (int) config('whatsapp.rate_limit.messages_per_second', 1));
 
         $pendingRecipients = $this->campaign->recipients()
             ->where('status', 'pending')
@@ -79,10 +80,13 @@ class ProcessCampaign implements ShouldQueue
 
         $batches = $pendingRecipients->chunk($batchSize);
 
+        $messageIndex = 0;
         foreach ($batches as $batchIndex => $batch) {
             foreach ($batch as $recipient) {
+                $delaySeconds = max($batchIndex * $batchDelay, intdiv($messageIndex, $messagesPerSecond));
                 $job = SendCampaignMessage::dispatch($this->campaign, $recipient)
-                    ->delay(now()->addSeconds($batchIndex * $batchDelay));
+                    ->delay(now()->addSeconds($delaySeconds));
+                $messageIndex++;
                 if (CrmCampaignGuard::applies($this->campaign)) {
                     $job->onConnection('database');
                 }

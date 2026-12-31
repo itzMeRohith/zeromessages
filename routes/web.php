@@ -93,6 +93,7 @@ Route::middleware(['auth', 'verified', 'client'])
             Route::get('campaigns/{campaign}', [CampaignController::class, 'show'])->name('campaigns.show');
             Route::post('campaigns/{campaign}/start', [CampaignController::class, 'start'])->name('campaigns.start');
             Route::post('campaigns/{campaign}/pause', [CampaignController::class, 'pause'])->name('campaigns.pause');
+            Route::post('campaigns/{campaign}/retry-rate-limited', [CampaignController::class, 'retryRateLimited'])->name('campaigns.retry-rate-limited');
             Route::post('campaigns/upload-recipients', [CampaignController::class, 'uploadRecipients'])->name('campaigns.upload-recipients');
 
             // Notifications

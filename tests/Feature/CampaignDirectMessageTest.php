@@ -8,10 +8,13 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Models\WhatsappAccount;
 use App\Services\WhatsApp\WhatsAppCloudApi;
+use App\Services\WhatsApp\WebhookHandler;
 use GuzzleHttp\Psr7\Response as PsrResponse;
 use Illuminate\Http\Client\Response;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Queue;
 use Mockery\MockInterface;
 
 it('creates a direct message campaign without a template', function () {
@@ -288,4 +291,106 @@ it('rejects a campaign image when the selected template has no image header', fu
     ])->assertSessionHasErrors('template_header_image');
 
     $this->assertDatabaseCount('campaigns', 0);
+});
+
+it('requeues a confirmed API rate limit without counting the recipient as failed', function () {
+    $tenant = Tenant::create(['name' => 'Acme', 'email' => 'billing@example.com', 'status' => 'active']);
+    $account = WhatsappAccount::create([
+        'tenant_id' => $tenant->id, 'waba_id' => 'waba-1', 'app_id' => 'app-id',
+        'app_secret' => 'app-secret', 'phone_number_id' => 'phone-number-id',
+        'phone_number' => '+15551234567', 'display_name' => 'Sales',
+        'status' => 'active', 'quality_rating' => 'GREEN',
+    ]);
+    $campaign = Campaign::create([
+        'tenant_id' => $tenant->id, 'whatsapp_account_id' => $account->id,
+        'name' => 'Paced send', 'message_type' => 'direct', 'direct_message_body' => 'Hello',
+        'status' => 'processing', 'total_recipients' => 1,
+    ]);
+    $recipient = $campaign->recipients()->create(['phone_number' => '+15557654321']);
+    $rejection = new RequestException(new Response(new PsrResponse(429, [], '{"error":{"code":130429,"message":"Rate limit hit"}}')));
+    $api = $this->mock(WhatsAppCloudApi::class, function (MockInterface $mock) use ($rejection): void {
+        $mock->shouldReceive('sendTextMessage')->once()->andThrow($rejection);
+    });
+
+    (new SendCampaignMessage($campaign, $recipient))->handle($api);
+
+    expect($recipient->refresh()->status)->toBe('pending')
+        ->and($recipient->rate_limit_retry_count)->toBe(1)
+        ->and($campaign->refresh()->failed_count)->toBe(0);
+});
+
+it('requeues a webhook rate limit after Meta accepted the campaign message', function () {
+    Queue::fake();
+    $tenant = Tenant::create(['name' => 'Acme', 'email' => 'billing@example.com', 'status' => 'active']);
+    $account = WhatsappAccount::create([
+        'tenant_id' => $tenant->id, 'waba_id' => 'waba-1', 'app_id' => 'app-id',
+        'app_secret' => 'app-secret', 'phone_number_id' => 'phone-number-id',
+        'phone_number' => '+15551234567', 'display_name' => 'Sales',
+        'status' => 'active', 'quality_rating' => 'GREEN',
+    ]);
+    $campaign = Campaign::create([
+        'tenant_id' => $tenant->id, 'whatsapp_account_id' => $account->id,
+        'name' => 'Webhook rate limit', 'message_type' => 'direct', 'direct_message_body' => 'Hello',
+        'status' => 'completed', 'total_recipients' => 1, 'sent_count' => 1, 'completed_at' => now(),
+    ]);
+    $recipient = $campaign->recipients()->create([
+        'phone_number' => '+15557654321', 'status' => 'sent',
+        'whatsapp_message_id' => 'wamid.initial', 'sent_at' => now(),
+    ]);
+    $webhook = ['entry' => [['changes' => [['field' => 'messages', 'value' => [
+        'metadata' => ['phone_number_id' => 'phone-number-id'],
+        'statuses' => [['id' => 'wamid.initial', 'status' => 'failed', 'errors' => [['code' => 130429]]]],
+    ]]]]]];
+
+    app(WebhookHandler::class)->handle($webhook);
+
+    expect($recipient->refresh()->status)->toBe('pending')
+        ->and($recipient->whatsapp_message_id)->toBeNull()
+        ->and($recipient->rate_limit_retry_count)->toBe(1)
+        ->and($campaign->refresh()->status)->toBe('processing')
+        ->and($campaign->sent_count)->toBe(0)
+        ->and($campaign->completed_at)->toBeNull();
+    Queue::assertPushed(SendCampaignMessage::class, 1);
+
+    app(WebhookHandler::class)->handle($webhook);
+    Queue::assertPushed(SendCampaignMessage::class, 1);
+});
+
+it('lets a tenant retry only previously rate-limited failed recipients', function () {
+    Queue::fake();
+    $tenant = Tenant::create(['name' => 'Acme', 'email' => 'billing@example.com', 'status' => 'active']);
+    $user = User::factory()->create(['tenant_id' => $tenant->id, 'role' => 'client']);
+    $account = WhatsappAccount::create([
+        'tenant_id' => $tenant->id, 'waba_id' => 'waba-1', 'app_id' => 'app-id',
+        'app_secret' => 'app-secret', 'phone_number_id' => 'phone-number-id',
+        'phone_number' => '+15551234567', 'display_name' => 'Sales',
+        'status' => 'active', 'quality_rating' => 'GREEN',
+    ]);
+    $campaign = Campaign::create([
+        'tenant_id' => $tenant->id, 'whatsapp_account_id' => $account->id,
+        'name' => 'Past failures', 'message_type' => 'direct', 'direct_message_body' => 'Hello',
+        'status' => 'completed', 'total_recipients' => 3, 'sent_count' => 1,
+        'failed_count' => 2, 'completed_at' => now(),
+    ]);
+    $rateLimited = $campaign->recipients()->create([
+        'phone_number' => '+15557654321', 'status' => 'failed',
+        'error_message' => '[{"code":130429,"title":"Rate limit hit"}]',
+    ]);
+    $otherFailure = $campaign->recipients()->create([
+        'phone_number' => '+15557654322', 'status' => 'failed',
+        'error_message' => '[{"code":131026,"title":"Undeliverable"}]',
+    ]);
+    $sent = $campaign->recipients()->create([
+        'phone_number' => '+15557654323', 'status' => 'sent',
+    ]);
+
+    $this->actingAs($user)->post(route('client.campaigns.retry-rate-limited', $campaign))->assertRedirect();
+
+    expect($rateLimited->refresh()->status)->toBe('pending')
+        ->and($rateLimited->rate_limit_retry_count)->toBe(1)
+        ->and($otherFailure->refresh()->status)->toBe('failed')
+        ->and($sent->refresh()->status)->toBe('sent')
+        ->and($campaign->refresh()->status)->toBe('processing')
+        ->and($campaign->failed_count)->toBe(1);
+    Queue::assertPushed(SendCampaignMessage::class, 1);
 });

@@ -30,6 +30,7 @@ interface CampaignDetail {
     sent_count: number;
     delivered_count: number;
     failed_count: number;
+    rate_limited_count: number;
     read_count: number;
     total_cost: string;
     progress: number;
@@ -107,6 +108,15 @@ export default function CampaignShow({
                 },
                 onFinish: () => setActioning(false),
             },
+        );
+    };
+
+    const handleRetryRateLimited = () => {
+        setActioning(true);
+        router.post(
+            `/dashboard/campaigns/${campaign.id}/retry-rate-limited`,
+            {},
+            { onFinish: () => setActioning(false) },
         );
     };
 
@@ -215,6 +225,20 @@ export default function CampaignShow({
                             />
                             <span>Refresh</span>
                         </Button>
+
+                        {campaign.status === 'completed' &&
+                            campaign.rate_limited_count > 0 && (
+                                <Button
+                                    onClick={handleRetryRateLimited}
+                                    disabled={actioning}
+                                    variant="outline"
+                                    size="sm"
+                                >
+                                    <RefreshCw className="h-4 w-4" />
+                                    Retry rate limited (
+                                    {campaign.rate_limited_count})
+                                </Button>
+                            )}
 
                         {/* Start action */}
                         {['draft', 'scheduled', 'paused'].includes(

@@ -2,6 +2,7 @@
 
 namespace App\Services\WhatsApp;
 
+use App\Jobs\SendCampaignMessage;
 use App\Jobs\SendOutgoingWebhook;
 use App\Models\Campaign;
 use App\Models\CampaignRecipient;
@@ -270,6 +271,9 @@ class WebhookHandler
             $recipient = CampaignRecipient::where('whatsapp_message_id', $messageId)->whereHas('campaign', fn ($query) => $query->where('whatsapp_account_id', $account->id))->first();
 
             if ($recipient) {
+                if ($statusValue === 'failed' && $this->retryRateLimitedDelivery($recipient, $messageId, is_array($status['errors'] ?? null) ? $status['errors'] : [])) {
+                    continue;
+                }
                 $this->updateRecipientStatus($recipient, $statusValue, $timestamp);
                 if ($statusValue === 'failed' && ! empty($status['errors'])) {
                     $recipient->update(['error_message' => substr(json_encode($status['errors']), 0, 2000)]);
@@ -293,6 +297,39 @@ class WebhookHandler
                 }
             }
         }
+    }
+
+    /** @param array<int, array<string, mixed>> $errors */
+    private function retryRateLimitedDelivery(CampaignRecipient $recipient, string $messageId, array $errors): bool
+    {
+        if (! collect($errors)->contains(fn (mixed $error): bool => is_array($error) && (int) ($error['code'] ?? 0) === 130429)) {
+            return false;
+        }
+
+        return DB::transaction(function () use ($recipient, $messageId): bool {
+            $campaign = Campaign::query()->whereKey($recipient->campaign_id)->lockForUpdate()->firstOrFail();
+            $current = CampaignRecipient::query()->whereKey($recipient->id)->lockForUpdate()->firstOrFail();
+            if ($current->status !== 'sent' || $current->whatsapp_message_id !== $messageId
+                || $current->rate_limit_retry_count >= CampaignSendRateLimiter::MAX_RETRIES) {
+                return false;
+            }
+
+            $retryCount = $current->rate_limit_retry_count + 1;
+            $delay = CampaignSendRateLimiter::retryDelay($retryCount);
+            CampaignSendRateLimiter::cooldown($campaign->whatsapp_account_id, $delay);
+            $campaign->update(['status' => 'processing', 'completed_at' => null]);
+            $current->update([
+                'status' => 'pending',
+                'whatsapp_message_id' => null,
+                'sent_at' => null,
+                'rate_limit_retry_count' => $retryCount,
+                'error_message' => 'WhatsApp rate limit hit; retry scheduled.',
+            ]);
+            $this->updateCampaignCounters($current);
+            SendCampaignMessage::dispatch($campaign, $current)->onConnection('database')->delay(now()->addSeconds($delay))->beforeCommit();
+
+            return true;
+        }, 3);
     }
 
     /**

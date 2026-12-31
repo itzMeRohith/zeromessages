@@ -6,7 +6,6 @@ use App\Models\Campaign;
 use App\Models\CampaignRecipient;
 use App\Models\MarketingConsent;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\RateLimiter;
 
 class CrmCampaignGuard
 {
@@ -29,7 +28,6 @@ class CrmCampaignGuard
 
     public static function rateAllowed(Campaign $campaign): bool
     {
-        return RateLimiter::attempt('crm-whatsapp:'.$campaign->whatsapp_account_id,
-            max(1, (int) config('whatsapp.rate_limit.messages_per_second', 1)), fn (): bool => true, 1);
+        return CampaignSendRateLimiter::allow($campaign->whatsapp_account_id);
     }
 }

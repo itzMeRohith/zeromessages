@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Client;
 
 use App\Http\Controllers\Controller;
 use App\Jobs\ProcessCampaign;
+use App\Jobs\SendCampaignMessage;
 use App\Models\Campaign;
 use App\Models\CampaignRecipient;
 use Carbon\CarbonImmutable;
@@ -11,6 +12,7 @@ use DateTimeZone;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -266,6 +268,9 @@ class CampaignController extends Controller
                 'sent_count' => $campaign->sent_count,
                 'delivered_count' => $campaign->delivered_count,
                 'failed_count' => $campaign->failed_count,
+                'rate_limited_count' => $campaign->recipients()->where('status', 'failed')
+                    ->where('error_message', 'like', '%130429%')
+                    ->where('rate_limit_retry_count', '<', 3)->count(),
                 'read_count' => $campaign->read_count,
                 'total_cost' => number_format((float) $campaign->total_cost, 4),
                 'progress' => $campaign->progressPercentage(),
@@ -323,6 +328,49 @@ class CampaignController extends Controller
         $campaign->update(['status' => 'paused']);
 
         Inertia::flash('toast', ['type' => 'info', 'message' => __('Campaign paused.')]);
+
+        return to_route('client.campaigns.show', $campaign);
+    }
+
+    public function retryRateLimited(Request $request, Campaign $campaign): RedirectResponse
+    {
+        abort_unless($campaign->tenant_id === $request->user()->tenant_id, 403);
+
+        if ($campaign->status !== 'completed') {
+            return back()->withErrors(['campaign' => __('Wait for the campaign to finish before retrying rate-limited messages.')]);
+        }
+
+        $retried = DB::transaction(function () use ($campaign): int {
+            $lockedCampaign = Campaign::query()->whereKey($campaign->id)->lockForUpdate()->firstOrFail();
+            $recipients = $lockedCampaign->recipients()->where('status', 'failed')
+                ->where('error_message', 'like', '%130429%')
+                ->where('rate_limit_retry_count', '<', 3)
+                ->lockForUpdate()->get();
+
+            if ($recipients->isEmpty()) {
+                return 0;
+            }
+
+            $lockedCampaign->update(['status' => 'processing', 'completed_at' => null]);
+            foreach ($recipients as $index => $recipient) {
+                $recipient->update([
+                    'status' => 'pending',
+                    'whatsapp_message_id' => null,
+                    'sent_at' => null,
+                    'rate_limit_retry_count' => $recipient->rate_limit_retry_count + 1,
+                    'error_message' => 'WhatsApp rate limit hit; retry scheduled.',
+                ]);
+                SendCampaignMessage::dispatch($lockedCampaign, $recipient)
+                    ->onConnection('database')->delay(now()->addSeconds(60 + $index))->beforeCommit();
+            }
+            $lockedCampaign->update(['failed_count' => $lockedCampaign->recipients()->where('status', 'failed')->count()]);
+
+            return $recipients->count();
+        }, 3);
+
+        if ($retried > 0) {
+            Inertia::flash('toast', ['type' => 'success', 'message' => __('Rate-limited messages queued for retry.')]);
+        }
 
         return to_route('client.campaigns.show', $campaign);
     }

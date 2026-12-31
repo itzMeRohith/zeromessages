@@ -10,7 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 #[Fillable([
     'campaign_id', 'phone_number', 'status', 'whatsapp_message_id',
-    'error_message', 'template_variables', 'sent_at', 'delivered_at', 'read_at',
+    'error_message', 'template_variables', 'rate_limit_retry_count', 'sent_at', 'delivered_at', 'read_at',
 ])]
 class CampaignRecipient extends Model
 {
@@ -26,6 +26,7 @@ class CampaignRecipient extends Model
     {
         return [
             'template_variables' => 'array',
+            'rate_limit_retry_count' => 'integer',
             'sent_at' => 'datetime',
             'delivered_at' => 'datetime',
             'read_at' => 'datetime',

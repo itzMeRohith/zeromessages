@@ -84,9 +84,11 @@ export default function CampaignCreate({
     const [messageType, setMessageType] = React.useState<'template' | 'direct'>(
         'template',
     );
-    const [targetType, setTargetType] = React.useState<'file' | 'group'>(
-        'file',
-    );
+    const [targetType, setTargetType] = React.useState<
+        'file' | 'group' | 'manual'
+    >('file');
+    const [manualNumbers, setManualNumbers] = React.useState('');
+    const [imagePreview, setImagePreview] = React.useState<string | null>(null);
     const [recipients, setRecipients] = React.useState<ParsedRecipient[]>([]);
     const [parsing, setParsing] = React.useState(false);
     const browserTimezone = React.useMemo(() => {
@@ -101,6 +103,7 @@ export default function CampaignCreate({
         message_type: 'template',
         message_template_id: '',
         direct_message_body: '',
+        direct_image: null as File | null,
         scheduled_at: '',
         scheduled_timezone: timezones.includes(browserTimezone)
             ? browserTimezone
@@ -137,11 +140,13 @@ export default function CampaignCreate({
             setData('message_template_id', '');
         } else {
             setData('direct_message_body', '');
+            setData('direct_image', null);
+            setImagePreview(null);
         }
     }, [messageType, setData]);
 
     React.useEffect(() => {
-        if (targetType === 'file') {
+        if (targetType === 'file' || targetType === 'manual') {
             setData('contact_group_id', '');
             setTimeout(() => setRecipients([]), 0);
         } else {
@@ -149,6 +154,29 @@ export default function CampaignCreate({
             setTimeout(() => setRecipients([]), 0);
         }
     }, [targetType, setData]);
+
+    React.useEffect(() => {
+        if (!data.direct_image) {
+            return;
+        }
+        const url = URL.createObjectURL(data.direct_image);
+        setImagePreview(url);
+        return () => URL.revokeObjectURL(url);
+    }, [data.direct_image]);
+
+    const handleManualNumbers = (value: string) => {
+        setManualNumbers(value);
+        const parsed = [
+            ...new Set(
+                value
+                    .split(/[\s,;]+/)
+                    .map((phone) => phone.trim())
+                    .filter(Boolean),
+            ),
+        ].map((phone_number) => ({ phone_number, variables: null }));
+        setRecipients(parsed);
+        setData('recipients', parsed);
+    };
 
     const handleGroupSelect = (val: string) => {
         setData('contact_group_id', val);
@@ -215,10 +243,8 @@ export default function CampaignCreate({
     const handleFormSubmit = (e: React.FormEvent) => {
         e.preventDefault();
 
-        if (targetType === 'file' && recipients.length === 0) {
-            toast.error(
-                'Please upload a valid CSV list containing recipient phone numbers.',
-            );
+        if (targetType !== 'group' && recipients.length === 0) {
+            toast.error('Please add recipient phone numbers.');
 
             return;
         }
@@ -516,7 +542,11 @@ export default function CampaignCreate({
                                                         e.target.value,
                                                     )
                                                 }
-                                                maxLength={4096}
+                                                maxLength={
+                                                    data.direct_image
+                                                        ? 1024
+                                                        : 4096
+                                                }
                                                 placeholder="Write a clear, consent-safe direct message..."
                                                 className="min-h-28 resize-y"
                                             />
@@ -530,12 +560,43 @@ export default function CampaignCreate({
                                                         data.direct_message_body
                                                             .length
                                                     }
-                                                    /4096
+                                                    /
+                                                    {data.direct_image
+                                                        ? 1024
+                                                        : 4096}
                                                 </span>
                                             </div>
                                             {errors.direct_message_body && (
                                                 <span className="text-xs text-rose-500">
                                                     {errors.direct_message_body}
+                                                </span>
+                                            )}
+                                            <Label htmlFor="direct_image">
+                                                Image (optional)
+                                            </Label>
+                                            <Input
+                                                id="direct_image"
+                                                type="file"
+                                                accept="image/jpeg,image/png"
+                                                onChange={(event) => {
+                                                    setData(
+                                                        'direct_image',
+                                                        event.target
+                                                            .files?.[0] ?? null,
+                                                    );
+                                                    if (
+                                                        !event.target.files?.[0]
+                                                    )
+                                                        setImagePreview(null);
+                                                }}
+                                            />
+                                            <span className="text-xs text-muted-foreground">
+                                                JPEG or PNG, up to 5 MB. Sent
+                                                with the message as its caption.
+                                            </span>
+                                            {errors.direct_image && (
+                                                <span className="text-xs text-rose-500">
+                                                    {errors.direct_image}
                                                 </span>
                                             )}
                                         </div>
@@ -568,6 +629,15 @@ export default function CampaignCreate({
                                         <button
                                             type="button"
                                             onClick={() =>
+                                                setTargetType('manual')
+                                            }
+                                            className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-all sm:flex-initial ${targetType === 'manual' ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-white' : 'text-muted-foreground hover:text-zinc-900 dark:hover:text-white'}`}
+                                        >
+                                            Paste Numbers
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() =>
                                                 setTargetType('group')
                                             }
                                             className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-all sm:flex-initial ${
@@ -580,7 +650,34 @@ export default function CampaignCreate({
                                         </button>
                                     </div>
 
-                                    {targetType === 'file' ? (
+                                    {targetType === 'manual' ? (
+                                        <div className="space-y-2">
+                                            <Label htmlFor="manual_numbers">
+                                                Phone numbers
+                                            </Label>
+                                            <Textarea
+                                                id="manual_numbers"
+                                                value={manualNumbers}
+                                                onChange={(event) =>
+                                                    handleManualNumbers(
+                                                        event.target.value,
+                                                    )
+                                                }
+                                                placeholder="+15551234567\n+15557654321"
+                                                className="min-h-28"
+                                            />
+                                            <p className="text-xs text-muted-foreground">
+                                                Separate numbers with a new
+                                                line, comma, or space.{' '}
+                                                {recipients.length} recipients.
+                                            </p>
+                                            {errors.recipients && (
+                                                <span className="text-xs text-rose-500">
+                                                    {errors.recipients}
+                                                </span>
+                                            )}
+                                        </div>
+                                    ) : targetType === 'file' ? (
                                         <div className="space-y-3">
                                             <FileUpload
                                                 onFileSelect={handleFileSelect}
@@ -744,7 +841,7 @@ export default function CampaignCreate({
                                         disabled={
                                             processing ||
                                             parsing ||
-                                            (targetType === 'file'
+                                            (targetType !== 'group'
                                                 ? recipients.length === 0
                                                 : !data.contact_group_id) ||
                                             (messageType === 'template'
@@ -776,6 +873,13 @@ export default function CampaignCreate({
                                 {messageType === 'direct' ? (
                                     <div className="w-full max-w-sm rounded-lg border bg-[#efeae2] p-4 shadow-sm">
                                         <div className="ml-auto max-w-[86%] rounded-lg bg-[#d9fdd3] px-3 py-2 text-sm shadow-sm">
+                                            {imagePreview && (
+                                                <img
+                                                    src={imagePreview}
+                                                    alt="Campaign image preview"
+                                                    className="mb-2 w-full rounded object-cover"
+                                                />
+                                            )}
                                             <p className="break-words whitespace-pre-wrap text-zinc-900">
                                                 {data.direct_message_body ||
                                                     'Write a direct message to preview it here.'}

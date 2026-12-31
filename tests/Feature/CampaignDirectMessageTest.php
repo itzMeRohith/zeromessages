@@ -9,6 +9,8 @@ use App\Models\WhatsappAccount;
 use App\Services\WhatsApp\WhatsAppCloudApi;
 use GuzzleHttp\Psr7\Response as PsrResponse;
 use Illuminate\Http\Client\Response;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Mockery\MockInterface;
 
 it('creates a direct message campaign without a template', function () {
@@ -155,4 +157,54 @@ it('sends direct campaigns as text messages', function () {
     expect($campaign->refresh())
         ->status->toBe('completed')
         ->completed_at->not->toBeNull();
+});
+
+it('stores an image and sends it to every direct campaign recipient', function () {
+    Storage::fake('local');
+    $tenant = Tenant::create(['name' => 'Acme', 'email' => 'billing@example.com', 'status' => 'active']);
+    $user = User::factory()->create(['tenant_id' => $tenant->id, 'role' => 'client']);
+    $account = WhatsappAccount::create([
+        'tenant_id' => $tenant->id,
+        'waba_id' => '123456789',
+        'app_id' => 'app-id',
+        'app_secret' => 'app-secret',
+        'phone_number_id' => 'phone-number-id',
+        'phone_number' => '+15551234567',
+        'display_name' => 'Sales',
+        'status' => 'active',
+        'quality_rating' => 'GREEN',
+    ]);
+
+    $this->actingAs($user)->post(route('client.campaigns.store'), [
+        'name' => 'Photo campaign',
+        'whatsapp_account_id' => $account->id,
+        'message_type' => 'direct',
+        'direct_message_body' => 'See our new collection',
+        'direct_image' => UploadedFile::fake()->image('collection.jpg'),
+        'recipients' => [
+            ['phone_number' => '+15557654321'],
+            ['phone_number' => '+15557654322'],
+        ],
+    ])->assertRedirect();
+
+    $campaign = Campaign::query()->sole();
+    expect($campaign->total_recipients)->toBe(2);
+    Storage::disk('local')->assertExists($campaign->direct_image_path);
+
+    $api = $this->mock(WhatsAppCloudApi::class, function (MockInterface $mock): void {
+        $mock->shouldReceive('uploadMedia')->twice()->andReturn('media-id');
+        $mock->shouldReceive('sendMediaMessage')->twice()
+            ->withArgs(fn ($phoneId, $to, $type, $mediaId, $filename, $caption): bool =>
+                $phoneId === 'phone-number-id' && in_array($to, ['+15557654321', '+15557654322'], true)
+                && $type === 'image' && $mediaId === 'media-id' && $caption === 'See our new collection')
+            ->andReturn(new Response(new PsrResponse(200, [], '{"messages":[{"id":"wamid.123"}]}')));
+        $mock->shouldNotReceive('sendTextMessage');
+    });
+
+    $campaign->update(['status' => 'processing']);
+    foreach ($campaign->recipients as $recipient) {
+        app(SendCampaignMessage::class, ['campaign' => $campaign, 'recipient' => $recipient])->handle($api);
+    }
+
+    expect($campaign->refresh()->sent_count)->toBe(2);
 });

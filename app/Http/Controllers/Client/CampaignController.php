@@ -117,8 +117,9 @@ class CampaignController extends Controller
                 Rule::requiredIf(fn (): bool => $request->input('message_type') === 'direct'),
                 'nullable',
                 'string',
-                'max:4096',
+                Rule::when($request->hasFile('direct_image'), 'max:1024', 'max:4096'),
             ],
+            'direct_image' => ['nullable', 'prohibited_unless:message_type,direct', 'image', 'mimes:jpeg,png', 'max:5120'],
             'scheduled_at' => ['nullable', 'date'],
             'scheduled_timezone' => ['required_with:scheduled_at', 'nullable', 'timezone'],
             'contact_group_id' => ['nullable', 'exists:contact_groups,id'],
@@ -184,11 +185,16 @@ class CampaignController extends Controller
             }
         }
 
+        $imagePath = $messageType === 'direct' && $request->hasFile('direct_image')
+            ? $request->file('direct_image')->store('campaigns/'.$tenant->id, 'local')
+            : null;
+
         $campaign = $tenant->campaigns()->create([
             'whatsapp_account_id' => $account->id,
             'message_template_id' => $template?->id,
             'message_type' => $messageType,
             'direct_message_body' => $messageType === 'direct' ? $validated['direct_message_body'] : null,
+            'direct_image_path' => $imagePath,
             'name' => $validated['name'],
             'status' => $scheduledAt ? 'scheduled' : 'draft',
             'total_recipients' => count($recipientsList),
@@ -245,6 +251,7 @@ class CampaignController extends Controller
                     ? __('Direct message')
                     : $campaign->messageTemplate?->name,
                 'direct_message_body' => $campaign->direct_message_body,
+                'has_direct_image' => $campaign->direct_image_path !== null,
                 'phone_number' => $campaign->whatsappAccount->phone_number,
                 'total_recipients' => $campaign->total_recipients,
                 'sent_count' => $campaign->sent_count,

@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 #[Fillable([
     'tenant_id', 'whatsapp_account_id', 'message_template_id', 'name',
-    'message_type', 'direct_message_body', 'status', 'total_recipients',
+    'message_type', 'direct_message_body', 'direct_image_path', 'status', 'total_recipients',
     'sent_count', 'delivered_count', 'failed_count', 'read_count',
     'total_cost', 'scheduled_at', 'scheduled_timezone', 'started_at', 'completed_at',
 ])]

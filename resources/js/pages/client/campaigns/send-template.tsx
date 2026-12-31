@@ -67,7 +67,8 @@ export default function SendTemplate({
         contact_ids: number[];
         template_id: string;
         variables: Record<string, string>;
-    }>({ contact_ids: [], template_id: '', variables: {} });
+        header_image: File | null;
+    }>({ contact_ids: [], template_id: '', variables: {}, header_image: null });
 
     const template = templates.find(
         ({ id }) => String(id) === form.data.template_id,
@@ -98,7 +99,12 @@ export default function SendTemplate({
 
     function selectTemplate(id: string) {
         form.clearErrors();
-        form.setData({ ...form.data, template_id: id, variables: {} });
+        form.setData({
+            ...form.data,
+            template_id: id,
+            variables: {},
+            header_image: null,
+        });
     }
 
     function submit(event: FormEvent<HTMLFormElement>) {
@@ -338,6 +344,84 @@ export default function SendTemplate({
                                         'video',
                                         'document',
                                     ].includes(field.type);
+
+                                    if (
+                                        field.key === 'header_media' &&
+                                        field.type === 'image'
+                                    ) {
+                                        return (
+                                            <div
+                                                key={field.key}
+                                                className="grid gap-2"
+                                            >
+                                                <Label htmlFor="template-header-image">
+                                                    Attach header image
+                                                </Label>
+                                                <Input
+                                                    id="template-header-image"
+                                                    type="file"
+                                                    accept="image/jpeg,image/png"
+                                                    onChange={(event) => {
+                                                        form.clearErrors(
+                                                            'header_image',
+                                                            'variables.header_media',
+                                                        );
+                                                        form.setData(
+                                                            'header_image',
+                                                            event.target
+                                                                .files?.[0] ??
+                                                                null,
+                                                        );
+                                                    }}
+                                                />
+                                                <p className="text-xs text-muted-foreground">
+                                                    JPEG or PNG, up to 5 MB. The
+                                                    same image is sent to every
+                                                    selected contact.
+                                                </p>
+                                                <InputError
+                                                    message={
+                                                        form.errors.header_image
+                                                    }
+                                                />
+                                                <Label htmlFor={inputId}>
+                                                    Or use an HTTPS image URL
+                                                </Label>
+                                                <Input
+                                                    id={inputId}
+                                                    type="url"
+                                                    placeholder="https://"
+                                                    required={
+                                                        !form.data.header_image
+                                                    }
+                                                    disabled={
+                                                        !!form.data.header_image
+                                                    }
+                                                    value={
+                                                        form.data.variables[
+                                                            field.key
+                                                        ] ?? ''
+                                                    }
+                                                    onChange={(event) => {
+                                                        form.clearErrors(
+                                                            `variables.${field.key}`,
+                                                        );
+                                                        form.setData(
+                                                            'variables',
+                                                            {
+                                                                ...form.data
+                                                                    .variables,
+                                                                [field.key]:
+                                                                    event.target
+                                                                        .value,
+                                                            },
+                                                        );
+                                                    }}
+                                                />
+                                                <InputError message={error} />
+                                            </div>
+                                        );
+                                    }
 
                                     return (
                                         <div

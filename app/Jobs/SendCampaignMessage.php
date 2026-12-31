@@ -15,6 +15,8 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 
 class SendCampaignMessage implements ShouldQueue
 {
@@ -122,16 +124,30 @@ class SendCampaignMessage implements ShouldQueue
                 $whatsAppApi->withToken($account->access_token);
             }
 
-            $response = $this->campaign->message_type === 'direct'
-                ? $whatsAppApi->sendTextMessage(
+            if ($this->campaign->message_type === 'direct' && $this->campaign->direct_image_path !== null) {
+                $path = Storage::disk('local')->path($this->campaign->direct_image_path);
+                $file = new UploadedFile($path, basename($path), null, null, true);
+                $mediaId = $whatsAppApi->uploadMedia($account->phone_number_id, $file, $file->getClientOriginalName());
+                $response = $whatsAppApi->sendMediaMessage(
+                    $account->phone_number_id,
+                    $this->recipient->phone_number,
+                    'image',
+                    $mediaId,
+                    $file->getClientOriginalName(),
+                    $this->campaign->direct_message_body,
+                );
+            } elseif ($this->campaign->message_type === 'direct') {
+                $response = $whatsAppApi->sendTextMessage(
                     $account->phone_number_id,
                     $this->recipient->phone_number,
                     $this->campaign->direct_message_body ?? '',
-                )
-                : $this->sendTemplateMessage($whatsAppApi, $account->phone_number_id);
+                );
+            } else {
+                $response = $this->sendTemplateMessage($whatsAppApi, $account->phone_number_id);
+            }
 
             $messageId = $response->json('messages.0.id');
-            if ($usesRecipientClaim && (! $response->successful() || ! is_string($messageId) || $messageId === '')) {
+            if (! $response->successful() || ! is_string($messageId) || $messageId === '') {
                 throw new \RuntimeException('Meta acceptance missing');
             }
 

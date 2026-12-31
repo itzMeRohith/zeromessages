@@ -31,6 +31,7 @@ class SendTemplateRequest extends FormRequest
             'contact_ids' => ['required', 'array', 'list', 'min:1'],
             'contact_ids.*' => ['required', 'integer', 'min:1', 'distinct'],
             'variables' => ['present', 'array'],
+            'header_image' => ['nullable', 'file', 'mimes:jpeg,png', 'max:5120'],
         ];
     }
 
@@ -60,6 +61,13 @@ class SendTemplateRequest extends FormRequest
                 return;
             }
 
+            $hasImageHeader = collect($fields->fields())->contains(fn (array $field): bool => $field['key'] === 'header_media' && $field['type'] === 'image');
+            if ($this->hasFile('header_image') && ! $hasImageHeader) {
+                $validator->errors()->add('header_image', __('Choose a template with an image header to attach an image.'));
+
+                return;
+            }
+
             $contactIds = $this->input('contact_ids');
             $phones = $tenant->contacts()->whereIntegerInRaw('id', $contactIds)->pluck('phone')
                 ->map(fn (string $phone): string => '+'.preg_replace('/\D/', '', $phone));
@@ -77,9 +85,14 @@ class SendTemplateRequest extends FormRequest
                 $labels['variables.'.$key] = $label;
             }
 
+            $fieldRules = $fields->validationRules();
+            if ($this->hasFile('header_image')) {
+                $fieldRules['variables.header_media'] = ['nullable'];
+            }
+
             $fieldValidator = ValidatorFactory::make(
                 ['variables' => $this->input('variables')],
-                $fields->validationRules(),
+                $fieldRules,
                 attributes: $labels,
             );
 
@@ -91,7 +104,7 @@ class SendTemplateRequest extends FormRequest
 
             $this->template = $template;
             $this->phones = $phones->unique()->values()->all();
-            $this->components = $fields->payload($fieldValidator->validated()['variables'] ?? []);
+            $this->components = $fields->payload(($fieldValidator->validated()['variables'] ?? []) + ($this->hasFile('header_image') ? ['header_media' => ''] : []));
         }];
     }
 }

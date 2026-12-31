@@ -6,6 +6,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Models\WhatsappAccount;
 use Illuminate\Http\Client\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Inertia\Testing\AssertableInertia as Assert;
@@ -132,6 +133,52 @@ it('sends named fields, a media header link, and a coupon code in their own comp
         ['type' => 'body', 'parameters' => [['type' => 'text', 'text' => 'Spring deal', 'parameter_name' => 'offer_name']]],
         ['type' => 'button', 'sub_type' => 'copy_code', 'index' => '0', 'parameters' => [['type' => 'coupon_code', 'coupon_code' => 'SAVE10']]],
     ]);
+});
+
+it('uploads an image header and sends its media id to each selected contact', function (): void {
+    $second = $this->tenant->contacts()->create(['name' => 'Jamie', 'phone' => '+15551230002']);
+    $this->template->update(['components' => [
+        ['type' => 'HEADER', 'format' => 'IMAGE'],
+        ['type' => 'BODY', 'text' => 'Our new collection is here.'],
+    ]]);
+    Http::preventStrayRequests();
+    Http::fake([
+        '*/sender-1/media' => Http::response(['id' => 'media-123']),
+        '*/sender-1/messages' => Http::response(['messages' => [['id' => 'wamid.image']]]),
+    ]);
+
+    $this->post(route('client.send-template.store'), [
+        'contact_ids' => [$this->contact->id, $second->id],
+        'template_id' => $this->template->id,
+        'variables' => [],
+        'header_image' => UploadedFile::fake()->image('collection.jpg'),
+    ])->assertSessionHasNoErrors();
+
+    $campaign = $this->tenant->campaigns()->sole();
+    expect($campaign->sent_count)->toBe(2);
+    Http::assertSentCount(3);
+    Http::assertSent(fn (Request $request): bool => str_ends_with($request->url(), '/sender-1/media'));
+    foreach ([$this->contact->phone, $second->phone] as $phone) {
+        Http::assertSent(fn (Request $request): bool => $request['to'] === $phone
+            && $request['template']['components'] === [[
+                'type' => 'header',
+                'parameters' => [['type' => 'image', 'image' => ['id' => 'media-123']]],
+            ]]);
+    }
+});
+
+it('rejects an image attachment for a template without an image header', function (): void {
+    Queue::fake();
+
+    $this->post(route('client.send-template.store'), [
+        'contact_ids' => [$this->contact->id],
+        'template_id' => $this->template->id,
+        'variables' => ['header_1' => '123', 'body_1' => 'Ready', 'button_1_1' => 'track-123', 'button_2_1' => 'invoice-123'],
+        'header_image' => UploadedFile::fake()->image('collection.jpg'),
+    ])->assertSessionHasErrors('header_image');
+
+    Queue::assertNothingPushed();
+    $this->assertDatabaseCount('campaigns', 0);
 });
 
 it('rejects unowned contacts, missing fields, and unavailable templates before queueing', function (): void {

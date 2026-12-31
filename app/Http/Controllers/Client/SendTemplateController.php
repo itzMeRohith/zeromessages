@@ -8,10 +8,14 @@ use App\Jobs\ProcessCampaign;
 use App\Models\Campaign;
 use App\Models\MessageTemplate;
 use App\Services\WhatsApp\TemplateSendFields;
+use App\Services\WhatsApp\WhatsAppCloudApi;
+use App\Services\WhatsApp\MessageMedia;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -48,8 +52,28 @@ class SendTemplateController extends Controller
         ]);
     }
 
-    public function store(SendTemplateRequest $request): RedirectResponse
+    public function store(SendTemplateRequest $request, WhatsAppCloudApi $whatsAppApi): RedirectResponse
     {
+        if ($request->hasFile('header_image')) {
+            $account = $request->template->whatsappAccount;
+            if ($account->access_token) {
+                $whatsAppApi->withToken($account->access_token);
+            }
+
+            try {
+                $mediaId = $whatsAppApi->uploadMedia($account->phone_number_id, $request->file('header_image'), MessageMedia::filename($request->file('header_image')->getClientOriginalName()));
+            } catch (RuntimeException) {
+                throw ValidationException::withMessages(['header_image' => __('The image could not be uploaded to WhatsApp. Please try again.')]);
+            }
+
+            foreach ($request->components as &$component) {
+                if ($component['type'] === 'header' && ($component['parameters'][0]['type'] ?? null) === 'image') {
+                    $component['parameters'][0]['image'] = ['id' => $mediaId];
+                }
+            }
+            unset($component);
+        }
+
         $campaign = DB::transaction(function () use ($request): Campaign {
             $template = $request->template;
             $campaign = $request->user()->tenant->campaigns()->create([
